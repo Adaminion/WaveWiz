@@ -27,7 +27,7 @@ class _BrowserPageState extends State<BrowserPage> {
     // warn before switching away from clips that have some.
     var n = 0, clipsWith = 0;
     for (final c in _clips) {
-      final m = ClipMarks.forClip(c.id, c.name).mergedCount;
+      final m = ClipMarks.forClip(c.id, c.name).pendingCount;
       n += m;
       if (m > 0) clipsWith++;
     }
@@ -76,8 +76,8 @@ class _BrowserPageState extends State<BrowserPage> {
         title: const Text('Clear all marks?'),
         content: Text(
             'This removes $n marked range${n == 1 ? '' : 's'} in $clipsWith '
-            'clip${clipsWith == 1 ? '' : 's'} of this folder, including any that '
-            'you haven\'t exported. Footage files are not touched.'),
+            'clip${clipsWith == 1 ? '' : 's'} of this folder (exported or not). '
+            'Footage files and exported files are not touched.'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
           FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Clear marks')),
@@ -108,11 +108,14 @@ class _BrowserPageState extends State<BrowserPage> {
                 for (final c in _clips) ClipMarks.forClip(c.id, c.name),
               ]),
               builder: (context, _) {
-                var n = 0, clipsWith = 0;
+                var n = 0, clipsWith = 0, all = 0, clipsAll = 0;
                 for (final c in _clips) {
-                  final m = ClipMarks.forClip(c.id, c.name).mergedCount;
+                  final marks = ClipMarks.forClip(c.id, c.name);
+                  final m = marks.pendingCount;
                   n += m;
                   if (m > 0) clipsWith++;
+                  all += marks.ranges.length;
+                  if (marks.ranges.isNotEmpty) clipsAll++;
                 }
                 return Padding(
                   padding: const EdgeInsets.only(right: 8),
@@ -120,7 +123,7 @@ class _BrowserPageState extends State<BrowserPage> {
                     children: [
                       IconButton(
                         tooltip: 'Clear all marks in this folder',
-                        onPressed: n == 0 ? null : () => _clearMarks(n, clipsWith),
+                        onPressed: all == 0 ? null : () => _clearMarks(all, clipsAll),
                         icon: const Icon(Icons.layers_clear),
                       ),
                       FilledButton.tonalIcon(
@@ -130,7 +133,7 @@ class _BrowserPageState extends State<BrowserPage> {
                         icon: const Icon(Icons.save_alt),
                         label: Text(
                           n == 0
-                              ? 'Export all marked'
+                              ? (all == 0 ? 'Export all marked' : 'All marked ranges exported')
                               : 'Export all marked ($n from $clipsWith clip${clipsWith == 1 ? '' : 's'})',
                         ),
                       ),
@@ -233,14 +236,24 @@ class _ClipCard extends StatelessWidget {
                     child: ListenableBuilder(
                       listenable: ClipMarks.forClip(clip.id, clip.name),
                       builder: (context, _) {
-                        final n = ClipMarks.forClip(
-                          clip.id,
-                          clip.name,
-                        ).mergedCount;
-                        if (n == 0) return const SizedBox.shrink();
+                        final marks = ClipMarks.forClip(clip.id, clip.name);
+                        final n = marks.pendingCount;
+                        final done = marks.exportedCount;
+                        if (n == 0 && done == 0) return const SizedBox.shrink();
+                        if (n == 0) {
+                          return Tooltip(
+                            message: '$done range${done == 1 ? '' : 's'} exported',
+                            child: const CircleAvatar(
+                              radius: 13,
+                              backgroundColor: Colors.green,
+                              foregroundColor: Colors.white,
+                              child: Icon(Icons.check, size: 16),
+                            ),
+                          );
+                        }
                         return Tooltip(
-                          message:
-                              '$n range${n == 1 ? '' : 's'} marked for export',
+                          message: '$n range${n == 1 ? '' : 's'} marked for export'
+                              '${done > 0 ? ', $done already exported' : ''}',
                           child: CircleAvatar(
                             radius: 13,
                             backgroundColor: Theme.of(context)

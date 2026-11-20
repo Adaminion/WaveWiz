@@ -74,7 +74,8 @@ class AppStore {
       if (m == null) return (ranges: <FrameRange>[], pendingIn: null);
       final r = [
         for (final p in (m['ranges'] as List))
-          FrameRange((p as List)[0] as int, p[1] as int)
+          FrameRange((p as List)[0] as int, p[1] as int,
+              exported: p.length > 2 && p[2] == 1)
       ];
       return (ranges: r, pendingIn: m['pendingIn'] as int?);
     } catch (_) {
@@ -88,7 +89,7 @@ class AppStore {
     } else {
       _clips[id] = {
         'name': name,
-        'ranges': [for (final r in ranges) [r.start, r.end]],
+        'ranges': [for (final r in ranges) [r.start, r.end, r.exported ? 1 : 0]],
         'pendingIn': pendingIn,
       };
     }

@@ -244,8 +244,8 @@ class _ClipPageState extends State<ClipPage> with SingleTickerProviderStateMixin
     final c = widget.clip;
     final n = _index.frameCount;
     final camN = n > 0 ? _index.cameraFrameNumber(_frame) : null;
-    final merged = mergeRanges(_marks.ranges);
-    final exportable = merged.isNotEmpty && _index.complete;
+    final pending = _marks.pendingCount;
+    final exportable = pending > 0 && _index.complete;
     return Scaffold(
       appBar: AppBar(
         title: Text(c.name),
@@ -253,17 +253,19 @@ class _ClipPageState extends State<ClipPage> with SingleTickerProviderStateMixin
           Padding(
             padding: const EdgeInsets.only(right: 12),
             child: Tooltip(
-              message: merged.isEmpty
-                  ? 'Mark ranges with I and O first'
+              message: pending == 0
+                  ? (_marks.exportedCount > 0
+                      ? 'All marked ranges are exported (click a range\'s tick to export it again)'
+                      : 'Mark ranges with I and O first')
                   : _index.complete
                       ? 'Export marked ranges to a folder'
                       : 'Wait for indexing to finish',
               child: FilledButton.icon(
                 onPressed: exportable ? _export : null,
                 icon: const Icon(Icons.save_alt),
-                label: Text(merged.isEmpty
+                label: Text(pending == 0
                     ? 'Export'
-                    : 'Export ${merged.length} range${merged.length == 1 ? '' : 's'}'),
+                    : 'Export $pending range${pending == 1 ? '' : 's'}'),
               ),
             ),
           ),
@@ -336,6 +338,18 @@ class _ClipPageState extends State<ClipPage> with SingleTickerProviderStateMixin
                           side: BorderSide(color: rangeColor(i)),
                           labelStyle: TextStyle(color: rangeColor(i), fontWeight: FontWeight.bold),
                           deleteIconColor: rangeColor(i),
+                          avatar: _marks.ranges[i].exported
+                              ? Tooltip(
+                                  message: 'Exported. Click to export it again.',
+                                  child: GestureDetector(
+                                    onTap: () {
+                                      _marks.setExported(i, false);
+                                      _focus.requestFocus();
+                                    },
+                                    child: Icon(Icons.check_circle, color: rangeColor(i)),
+                                  ),
+                                )
+                              : null,
                           label: Text('${i + 1}: ${_marks.ranges[i].start + 1} → '
                               '${_marks.ranges[i].end + 1}  '
                               '(${_marks.ranges[i].length} f, ${_t(_marks.ranges[i].length)})'),

@@ -142,8 +142,19 @@ class _TimelinePainter extends CustomPainter {
       final color = rangeColor(i);
       final x0 = _x(r.start, size.width);
       final x1 = _x(r.end, size.width);
-      canvas.drawRect(Rect.fromLTRB(x0, mid - 9, x1 < x0 + 3 ? x0 + 3 : x1, mid + 9),
-          Paint()..color = color.withValues(alpha: 0.8));
+      // Exported ranges are drawn pale with an outline.
+      final box = Rect.fromLTRB(x0, mid - 9, x1 < x0 + 3 ? x0 + 3 : x1, mid + 9);
+      if (r.exported) {
+        canvas.drawRect(box, Paint()..color = color.withValues(alpha: 0.3));
+        canvas.drawRect(
+            box,
+            Paint()
+              ..color = color
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = 1.5);
+      } else {
+        canvas.drawRect(box, Paint()..color = color.withValues(alpha: 0.8));
+      }
       // Edge handles.
       final handle = Paint()..color = color;
       canvas.drawRect(Rect.fromLTWH(x0 - 1.5, mid - 13, 3, 26), handle);
@@ -167,7 +178,11 @@ class _TimelinePainter extends CustomPainter {
       return true;
     }
     for (var i = 0; i < ranges.length; i++) {
-      if (o.ranges[i].start != ranges[i].start || o.ranges[i].end != ranges[i].end) return true;
+      if (o.ranges[i].start != ranges[i].start ||
+          o.ranges[i].end != ranges[i].end ||
+          o.ranges[i].exported != ranges[i].exported) {
+        return true;
+      }
     }
     return false;
   }

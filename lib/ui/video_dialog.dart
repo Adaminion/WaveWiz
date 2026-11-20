@@ -1,4 +1,4 @@
-// 2026-11-17
+// 2026-11-19
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -6,14 +6,15 @@ import 'package:flutter/material.dart';
 import '../wave/video_export.dart';
 
 /// Shows video export progress. Closes itself never; the user dismisses it
-/// with Cancel (while running) or Close (when done).
-Future<void> showVideoDialog(
-    BuildContext context, VideoPlan plan, String dest, String ffmpeg) {
-  return showDialog<void>(
+/// with Cancel (while running) or Close (when done). Returns true if
+/// everything was written without error.
+Future<bool> showVideoDialog(
+    BuildContext context, VideoPlan plan, String dest, String ffmpeg) async {
+  return (await showDialog<bool>(
     context: context,
     barrierDismissible: false,
     builder: (_) => _VideoDialog(plan: plan, dest: dest, ffmpeg: ffmpeg),
-  );
+  )) ?? false;
 }
 
 class _VideoDialog extends StatefulWidget {
@@ -85,7 +86,7 @@ class _VideoDialogState extends State<_VideoDialog> {
         TextButton(
           onPressed: () {
             if (!_job.finished) _job.cancel();
-            Navigator.of(context).pop();
+            Navigator.of(context).pop(ok);
           },
           child: Text(_job.finished ? 'Close' : 'Cancel'),
         ),

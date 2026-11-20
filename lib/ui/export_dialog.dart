@@ -1,4 +1,4 @@
-// 2026-11-17
+// 2026-11-19
 import 'dart:async';
 import 'dart:io';
 
@@ -7,14 +7,15 @@ import 'package:flutter/material.dart';
 import '../wave/offload.dart';
 
 /// Shows copy progress for [plan] into [dest]. Closes itself never; the user
-/// dismisses it with Cancel (while running) or Close (when done).
-Future<void> showExportDialog(
-    BuildContext context, OffloadPlan plan, String dest) {
-  return showDialog<void>(
+/// dismisses it with Cancel (while running) or Close (when done). Returns
+/// true if everything was written without error.
+Future<bool> showExportDialog(
+    BuildContext context, OffloadPlan plan, String dest) async {
+  return (await showDialog<bool>(
     context: context,
     barrierDismissible: false,
     builder: (_) => _ExportDialog(plan: plan, dest: dest),
-  );
+  )) ?? false;
 }
 
 String fmtBytes(num b) => b >= 1e9
@@ -90,7 +91,7 @@ class _ExportDialogState extends State<_ExportDialog> {
         TextButton(
           onPressed: () {
             if (!_job.finished) _job.cancel();
-            Navigator.of(context).pop();
+            Navigator.of(context).pop(ok);
           },
           child: Text(_job.finished ? 'Close' : 'Cancel'),
         ),

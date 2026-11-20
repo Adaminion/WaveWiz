@@ -13,12 +13,14 @@ import '../wave/video_export.dart';
 import 'export_dialog.dart';
 import 'video_dialog.dart';
 
-/// Exports every marked range of [clips] (clips without marks are skipped):
-/// pick destination → wait for frame indexing → confirm names → copy.
+/// Exports every marked range of [clips] that has not been exported yet (clips
+/// without such ranges are skipped): pick destination → wait for frame
+/// indexing → confirm names → copy. Ranges are flagged as exported afterwards.
+/// (Click the tick on a range's chip to export it again.)
 Future<void> runExportFlow(BuildContext context, List<ClipInfo> clips) async {
   final marked = [
     for (final c in clips)
-      if (ClipMarks.forClip(c.id, c.name).mergedCount > 0) c
+      if (ClipMarks.forClip(c.id, c.name).pendingCount > 0) c
   ];
   if (marked.isEmpty) return;
 
@@ -47,7 +49,7 @@ Future<void> runExportFlow(BuildContext context, List<ClipInfo> clips) async {
     final idx = indexes[c.id]!;
     final last = idx.frameCount - 1;
     final merged = [
-      for (final r in mergeRanges(ClipMarks.forClip(c.id, c.name).ranges))
+      for (final r in mergeRanges(ClipMarks.forClip(c.id, c.name).ranges.where((r) => !r.exported)))
         if (r.start <= last) FrameRange(r.start, math.min(r.end, last))
     ];
     pending.add((
@@ -91,6 +93,7 @@ Future<void> runExportFlow(BuildContext context, List<ClipInfo> clips) async {
     }
   }
 
+  var allOk = true;
   if (choice.camera) {
     final items = <OffloadItem>[];
     for (final p in pending) {
@@ -103,7 +106,7 @@ Future<void> runExportFlow(BuildContext context, List<ClipInfo> clips) async {
         ));
       }
     }
-    await showExportDialog(context, OffloadPlan(items), dest);
+    allOk = await showExportDialog(context, OffloadPlan(items), dest);
     if (!context.mounted) return;
   }
 
@@ -126,7 +129,13 @@ Future<void> runExportFlow(BuildContext context, List<ClipInfo> clips) async {
       }
     }
     if (!context.mounted) return;
-    await showVideoDialog(context, VideoPlan(vitems, choice.fps), dest, ffmpeg);
+    final ok = await showVideoDialog(context, VideoPlan(vitems, choice.fps), dest, ffmpeg);
+    allOk = allOk && ok;
+  }
+  if (allOk) {
+    for (final p in pending) {
+      ClipMarks.forClip(p.clip.id, p.clip.name).markExported(p.frames);
+    }
   }
 }
 
