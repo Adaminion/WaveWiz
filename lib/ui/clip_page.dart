@@ -1,4 +1,5 @@
-// 2026-11-19
+// 2026-11-20
+import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
@@ -6,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 
+import '../wave/full.dart';
 import '../wave/kwi.dart';
 import '../wave/kwv_index.dart';
 import '../wave/ll2.dart';
@@ -40,6 +42,14 @@ class _ClipPageState extends State<ClipPage> with SingleTickerProviderStateMixin
   int? _pending; // latest requested frame while a decode is in flight
   bool _busy = false;
   List<double>? _black; // fixed black level for the whole session (no flicker while scrubbing)
+  // Full-resolution view of the paused frame: decoded once the playhead has
+  // rested for a moment, shown only while it is still the current frame.
+  static const Duration _fullDelay = Duration(milliseconds: 250);
+  Timer? _fullTimer;
+  ui.Image? _full;
+  int _fullFrame = -1;
+  bool _fullBusy = false;
+  List<double>? _blackFull;
   String? _error;
   final FocusNode _focus = FocusNode();
 
@@ -70,9 +80,11 @@ class _ClipPageState extends State<ClipPage> with SingleTickerProviderStateMixin
   void dispose() {
     HardwareKeyboard.instance.removeHandler(_onHardwareKey);
     _ticker?.dispose();
+    _fullTimer?.cancel();
     _index.removeListener(_onIndexed);
     _marks.removeListener(_onMarks);
     _image?.dispose();
+    _full?.dispose();
     _focus.dispose();
     super.dispose();
   }
@@ -80,7 +92,15 @@ class _ClipPageState extends State<ClipPage> with SingleTickerProviderStateMixin
   void _show(int g, {bool fromTick = false}) {
     g = g.clamp(0, math.max(_index.frameCount - 1, 0));
     if (!fromTick) _pos = g.toDouble();
-    setState(() => _frame = g);
+    setState(() {
+      _frame = g;
+      if (_fullFrame != g) {
+        _full?.dispose();
+        _full = null;
+        _fullFrame = -1;
+      }
+    });
+    _scheduleFull();
     if (_busy) {
       _pending = g;
       return;
@@ -114,6 +134,44 @@ class _ClipPageState extends State<ClipPage> with SingleTickerProviderStateMixin
       final p = _pending;
       _pending = null;
       if (mounted && p != null && p != g) _decode(p);
+    }
+  }
+
+  void _scheduleFull() {
+    _fullTimer?.cancel();
+    _fullTimer = Timer(_fullDelay, _decodeFull);
+  }
+
+  Future<void> _decodeFull() async {
+    final g = _frame;
+    if (!mounted || _dir != 0 || _fullFrame == g || _index.frameCount == 0) return;
+    if (_fullBusy) {
+      _scheduleFull(); // a decode is still running: look again shortly
+      return;
+    }
+    final cur = _index.frame(g);
+    if (cur == null) return;
+    _fullBusy = true;
+    try {
+      final im = await decodeFrameFull(cur, _index.frame(g + 1), widget.clip.width,
+          widget.clip.height,
+          matrix: widget.clip.colorMatrix, black: _blackFull);
+      _blackFull ??= im.black;
+      if (!mounted || g != _frame || _dir != 0) return; // the playhead moved on
+      final img = await toUiImage(im);
+      if (!mounted || g != _frame) {
+        img.dispose();
+        return;
+      }
+      setState(() {
+        _full?.dispose();
+        _full = img;
+        _fullFrame = g;
+      });
+    } catch (_) {
+      // Keep showing the LL2 preview.
+    } finally {
+      _fullBusy = false;
     }
   }
 
@@ -171,6 +229,7 @@ class _ClipPageState extends State<ClipPage> with SingleTickerProviderStateMixin
         _dir = 0;
         _level = 0;
       });
+      _scheduleFull();
     }
   }
 
@@ -286,7 +345,7 @@ class _ClipPageState extends State<ClipPage> with SingleTickerProviderStateMixin
                       : AspectRatio(
                           aspectRatio: c.width / c.height,
                           child: RawImage(
-                              image: _image,
+                              image: _full != null && _fullFrame == _frame ? _full : _image,
                               fit: BoxFit.fill,
                               filterQuality: FilterQuality.medium),
                         ),
@@ -320,7 +379,8 @@ class _ClipPageState extends State<ClipPage> with SingleTickerProviderStateMixin
                       if (_dir != 0)
                         Text(_playLabel, style: const TextStyle(fontWeight: FontWeight.bold)),
                       Text(_index.complete
-                          ? '${c.width}×${c.height} @ ${c.fps.round()} fps · LL2 preview'
+                          ? '${c.width}×${c.height} @ ${c.fps.round()} fps · '
+                              '${_full != null && _fullFrame == _frame ? 'full resolution' : 'LL2 preview'}'
                           : 'Indexing ${_index.chunksDone}/${c.chunkPaths.length} chunks…'),
                     ],
                   ),

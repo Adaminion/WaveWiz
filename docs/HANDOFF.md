@@ -77,3 +77,9 @@ Codestream map (from hdmi.c): cs0 = LL2, cs1 = LH2, cs2 = HL2, cs3 = HH2. cs4..c
 - Flutter UI. Native decoding (Rust or C via FFI, or Dart isolates for the LL2 preview since it's just bit unpacking). GPU shader later for full-res playback.
 - Index chunks by scanning frame headers: read 512 B, jump by sum(csSize). Never read whole files.
 - Trimmed offload = new folder with a rewritten .kwi + only the needed frames (+1 extra frame on each side for the continuous-stream/discard dependency). Check against Wave Player's own camera-native export (v1.3.0+) so the result opens in Wave Player.
+
+## Paused-frame full-res view (0.0.11+15)
+Scrubbing and playback show the LL2 preview. Once the playhead has rested 250 ms
+(and nothing is playing), `clip_page.dart` decodes that frame at full resolution
+(`decodeFrameFull`, own isolate, own black level from the first full decode) and
+swaps it in; moving the playhead drops it again. The status line says which is shown.
