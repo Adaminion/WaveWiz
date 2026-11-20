@@ -7,7 +7,7 @@ The owner has a Freefly Wave high-speed camera and uses it for his slow-motion c
 1. Browse clips fast and never crash. No auto-play when a clip is opened or a drive is plugged in.
 2. Thumbnails, plus scrubbing through every frame.
 3. **Trimmed offload**: copy only a frame range (in/out points) to disk in the camera-native format. Copying whole clips is usually pointless (they run to hundreds of GB).
-4. Later: half-resolution and full-resolution decode, and export (image sequences / ProRes via ffmpeg).
+4. Done: half- and full-resolution decode, H.264 export. Later: image sequences / ProRes / H.265 via ffmpeg, dark-frame correction.
 
 House rule for code files: the first line is a date-stamp comment `// YYYY-MM-DD` (or appended at the end of line 1 if that line must be code). Update the stamp to today's date on every edit.
 
@@ -51,7 +51,7 @@ FrameHeader_s (little-endian), offsets:
 
 **Codestreams are continuous across frames**: concatenating codestream i's slices from consecutive frames gives one continuous bitstream. A frame's data for stream i starts at (its slice start)*8 + bitDiscard_i bits, where bitDiscard_i = csFIFOState[i] + ((csFIFOFlags >> (16+i)) & 1) * 64. Some data for frame N therefore lives in frame N+1's slice, so decoding frame N needs frame N+1 (or the next chunk's first frame at chunk ends).
 
-Codestream map (from hdmi.c): cs0 = LL2, cs1 = LH2, cs2 = HL2, cs3 = HH2. cs4..cs15 = stage 1 (HH1/HL1/LH1 × 4 colour fields; exact order to be derived from Encoder_1.0).
+Codestream map (from hdmi.c): cs0 = LL2, cs1 = LH2, cs2 = HL2, cs3 = HH2. cs4..cs15 = stage 1: LH1 (G1, R, B, G2), HL1 (same order), HH1 (same order).
 
 ## Decoding status
 - **LL2 (1/8 scale preview): working.** See `ll2.py` / `kwv.py` (Python + numpy prototype).
@@ -65,7 +65,12 @@ Codestream map (from hdmi.c): cs0 = LL2, cs1 = LH2, cs2 = HL2, cs3 = HH2. cs4..c
   - Same row layout and start margin as LL2 (3328 values in 2K, 6336 in 4K; decode through them, do not skip). A margin 8 values off visibly breaks the picture, so the margin is exact for all four streams.
   - Reconstruction: vertical inverse on columns (LL2 + LH2 and HL2 + HH2), then horizontal inverse (L + H). Lifting: D' = D - ((S[n-1] - S[n+1] + 2) >> 2); Xeven = S - (D' >> 1); Xodd = Xeven + D'. Frame edges are clamped. Colour fields: R, G1, G2, B; neutral preview = R, (G1+G2)/2, B with gamma 2.2.
   - `lib/wave/video_export.dart` pipes LL1 frames into ffmpeg (H.264 mp4, one video per marked range).
-- **Full-res**: needs the stage-1 streams; the decode has to be derived from the Encoder_1.0 + Wavelet_S1 Verilog. The vertical wavelet borrows rows from the previous frame (boundary rollover).
+- **Full-res (stage 1): working** (`lib/wave/full.dart`, checked on every clip size seen: 2048x256..1536 and 4096x1920..3072).
+  - cs4..cs15 are LH1 (cs4-7), HL1 (cs8-11) and HH1 (cs12-15), colour order within each group G1, R, B, G2 (from `Encoder_v1_0.v`). Same VLC and dequantiser as stage 2; quantiser multipliers from frame header 0x30 (low 16 bits HL1/LH1, high 16 bits HH1).
+  - Each stream is one colour, w/4 x h/4 values per frame (131072 in 2K, 786432 in 4K, exactly one frame per slice window). Row of w/4 values; position i in the row -> column: bits 1:0 stay, bits 4:2 become the top three column bits (8:6 in 2K, 9:7 in 4K), bits 8:5 (9:5 in 4K) the remaining middle bits. No 1-column wrap shift (unlike LL2).
+  - Start margin: 1184 values in 2K, 2144 in 4K (the tail of the previous frame; decode through them). Found by maximising sharpness of the reconstruction; row offsets one row away give visible stripes. Same for all heights.
+  - Reconstruction: the same inverse 2/6 stage as stage 2, applied to LL1 (from stage 2) + LH1/HL1/HH1, giving each colour field at w/2 x h/2. The four fields interleave into the raw Bayer mosaic; cell layout B G2 / G1 R (chosen by minimising colour fringes; weak evidence, a vertical or horizontal flip would only shift fringes by one pixel). Bilinear demosaic to w x h, then the same colour pipeline as LL1.
+  - Speed in Dart (8 cores): about 40 frames/s for 2K clips, 7 frames/s for 4K clips (export).
 - Colour (working, `rgbaFromDoubled` in `lib/wave/ll2.dart`): black level per colour from the first frame (0.1% level, no dark frame yet), then the clip's own 3x3 matrix from the .kwi header (m5600K at 0x24, m3200K at 0x48, 9 floats each: RtoR, GtoR, BtoR, RtoG, ... blended by colorTemp as in `hdmi_lut1d.c`), exposure x0.85, then the camera's G18M3 display curve (gamma 1.8 with linear toe). Checked against a Wave Player export of the same frames (mean abs error about 10/255, matching mean colours). The dark frame is still not applied, so deep shadows can drift slightly red.
 
 ## Suggested app architecture

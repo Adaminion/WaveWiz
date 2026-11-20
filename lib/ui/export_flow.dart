@@ -121,6 +121,7 @@ Future<void> runExportFlow(BuildContext context, List<ClipInfo> clips) async {
           refs: [for (var g = r.start; g <= math.min(r.end + 1, last); g++) idx.frame(g)!],
           count: r.length,
           matrix: p.clip.colorMatrix,
+          full: choice.full,
         ));
       }
     }
@@ -130,7 +131,7 @@ Future<void> runExportFlow(BuildContext context, List<ClipInfo> clips) async {
 }
 
 typedef _Pending = ({ClipInfo clip, List<FrameRange> frames, List<List<RunData>> ranges});
-typedef _Choice = ({String prefix, DateTime when, bool camera, bool video, int fps});
+typedef _Choice = ({String prefix, DateTime when, bool camera, bool video, int fps, bool full});
 
 class _IndexWait extends StatefulWidget {
   const _IndexWait({required this.clips, required this.indexes});
@@ -202,6 +203,7 @@ class _ConfirmDialogState extends State<_ConfirmDialog> {
   bool _camera = true;
   bool _video = findFfmpeg() != null;
   int _fps = 24;
+  bool _full = true;
 
   @override
   void dispose() {
@@ -233,7 +235,8 @@ class _ConfirmDialogState extends State<_ConfirmDialog> {
       }
       if (_video) {
         vframes += vf;
-        parts.add('video $vf frames → ${p.clip.width ~/ 4}×${p.clip.height ~/ 4}');
+        final d = _full ? 1 : 4;
+        parts.add('video $vf frames → ${p.clip.width ~/ d}×${p.clip.height ~/ d}');
       }
       lines.add(parts.join(' · '));
     }
@@ -267,6 +270,18 @@ class _ConfirmDialogState extends State<_ConfirmDialog> {
             ]),
             const SizedBox(height: 12),
             if (_video) ...[
+              Row(children: [
+                const Text('Resolution  '),
+                SegmentedButton<bool>(
+                  segments: const [
+                    ButtonSegment(value: true, label: Text('Full')),
+                    ButtonSegment(value: false, label: Text('Half (fast)')),
+                  ],
+                  selected: {_full},
+                  onSelectionChanged: (v) => setState(() => _full = v.first),
+                ),
+              ]),
+              const SizedBox(height: 8),
               Row(children: [
                 const Text('Play back at  '),
                 SegmentedButton<int>(
@@ -303,7 +318,7 @@ class _ConfirmDialogState extends State<_ConfirmDialog> {
             Text('Names: prefix-date-time-fps-clip-number\n'
                 'e.g. $example${_video ? '.mp4' : ''}'
                 '${_camera && _video ? '  (and a folder of the same name)' : ''}'
-                '${_video ? '\nVideo is half-res (quarter width), decoded from the camera files.' : ''}'),
+                '${_video ? (_full ? '\nVideo is full sensor resolution, decoded from the camera files.' : '\nVideo is half-res (quarter width), decoded from the camera files.') : ''}'),
           ],
         ),
       ),
@@ -313,7 +328,7 @@ class _ConfirmDialogState extends State<_ConfirmDialog> {
           onPressed: !_camera && !_video
               ? null
               : () => Navigator.pop(context,
-                  (prefix: _prefix.text, when: _when, camera: _camera, video: _video, fps: _fps)),
+                  (prefix: _prefix.text, when: _when, camera: _camera, video: _video, fps: _fps, full: _full)),
           child: const Text('Export'),
         ),
       ],

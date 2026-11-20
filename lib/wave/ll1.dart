@@ -14,18 +14,22 @@ import 'll2.dart';
 
 /// Raw bytes of codestreams 0..3 for one frame, plus where its data starts.
 class FrameStreams {
-  FrameStreams(this.streams, this.startBit, this.qHL2LH2, this.qHH2);
-  final List<Uint8List> streams; // cs0..cs3: this frame's slice ++ next frame's slice
+  FrameStreams(this.streams, this.startBit, this.qHL2LH2, this.qHH2,
+      this.qHL1LH1, this.qHH1);
+  final List<Uint8List> streams; // cs0..cs3 (or cs0..cs15): this frame's slice ++ next frame's slice
   final List<int> startBit; // bit offset of this frame's data in each stream
   final int qHL2LH2; // quantiser multiplier for HL2 and LH2
   final int qHH2; // quantiser multiplier for HH2
+  final int qHL1LH1; // quantiser multiplier for HL1 and LH1 (stage 1)
+  final int qHH1; // quantiser multiplier for HH1
 }
 
 class _Header {
-  _Header(this.sizes, this.fifo, this.flags, this.q2);
+  _Header(this.sizes, this.fifo, this.flags, this.q1, this.q2);
   final List<int> sizes;
   final List<int> fifo;
   final int flags;
+  final int q1;
   final int q2;
 }
 
@@ -37,13 +41,15 @@ _Header _readHeader(RandomAccessFile raf, int offset) {
     [for (var i = 0; i < 16; i++) d.getUint32(0x80 + 4 * i, Endian.little)],
     [for (var i = 0; i < 16; i++) d.getUint16(0xC0 + 2 * i, Endian.little)],
     d.getUint32(0x24, Endian.little),
+    d.getUint32(0x30, Endian.little),
     d.getUint32(0x34, Endian.little),
   );
 }
 
-/// Reads cs0..cs3 of [cur], each continued by the same stream of [next]
-/// (the streams are continuous across frames).
-FrameStreams readFrameStreams(FrameRef cur, FrameRef? next) {
+/// Reads the first [count] codestreams (4 = LL2 and stage-2 details, 16 = all,
+/// needed for full resolution) of [cur], each continued by the same stream of
+/// [next] (the streams are continuous across frames).
+FrameStreams readFrameStreams(FrameRef cur, FrameRef? next, {int count = 4}) {
   final raf = File(cur.path).openSync();
   RandomAccessFile? raf2;
   try {
@@ -56,7 +62,7 @@ FrameStreams readFrameStreams(FrameRef cur, FrameRef? next) {
     final out = <Uint8List>[];
     var pos = cur.offset + kHeaderSize;
     var posN = next == null ? 0 : next.offset + kHeaderSize;
-    for (var i = 0; i < 4; i++) {
+    for (var i = 0; i < count; i++) {
       final n1 = h.sizes[i];
       final n2 = hn?.sizes[i] ?? 0;
       final buf = Uint8List(n1 + n2 + 16); // zero padding past the end
@@ -72,9 +78,11 @@ FrameStreams readFrameStreams(FrameRef cur, FrameRef? next) {
     }
     return FrameStreams(
       out,
-      [for (var i = 0; i < 4; i++) h.fifo[i] + ((h.flags >> (16 + i)) & 1) * 64],
+      [for (var i = 0; i < count; i++) h.fifo[i] + ((h.flags >> (16 + i)) & 1) * 64],
       h.q2 & 0xFFFF,
       h.q2 >>> 16,
+      h.q1 & 0xFFFF,
+      h.q1 >>> 16,
     );
   } finally {
     raf.closeSync();
@@ -92,14 +100,16 @@ class Ll1Fields {
 }
 
 /// Decodes one variable-length stream (decoder_4x16.v + dequantizer_4x16.v)
-/// into [rows] x 4 colours x [wl] values. The first [margin] values are
-/// consumed and dropped.
-Int16List _decodeVlc(Uint8List buf, int startBit, int margin, int wl, int hl,
-    int qMult, Int32List invOff) {
+/// into [hl] rows x [nc] colours x [wl] values (stage 2 interleaves the four
+/// colours in one stream, stage 1 has one colour per stream). The first
+/// [margin] values are consumed and dropped. [invOff] maps the position within
+/// a row of the stream to `(colour << 16) | x`.
+Int16List decodeVlc(Uint8List buf, int startBit, int margin, int wl, int hl,
+    int qMult, Int32List invOff, {int nc = 4}) {
   final qInv = qMult == 0 ? 0 : 65536 ~/ qMult;
-  final total = margin + 4 * wl * hl;
-  final out = Int16List(4 * wl * hl);
-  final rowVals = 4 * wl;
+  final total = margin + nc * wl * hl;
+  final out = Int16List(nc * wl * hl);
+  final rowVals = nc * wl;
   final limit = buf.length - 8;
   var bit = startBit;
   var p = 0; // value index in stream
@@ -202,54 +212,70 @@ Ll1Fields decodeLl1(FrameStreams fs, int w, int h) {
   }
 
   final vm = margin;
-  final lh2 = _decodeVlc(fs.streams[1], fs.startBit[1], vm, wl, hl, fs.qHL2LH2, invOff);
-  final hl2 = _decodeVlc(fs.streams[2], fs.startBit[2], vm, wl, hl, fs.qHL2LH2, invOff);
-  final hh2 = _decodeVlc(fs.streams[3], fs.startBit[3], vm, wl, hl, fs.qHH2, invOff);
+  final lh2 = decodeVlc(fs.streams[1], fs.startBit[1], vm, wl, hl, fs.qHL2LH2, invOff);
+  final hl2 = decodeVlc(fs.streams[2], fs.startBit[2], vm, wl, hl, fs.qHL2LH2, invOff);
+  final hh2 = decodeVlc(fs.streams[3], fs.startBit[3], vm, wl, hl, fs.qHH2, invOff);
 
   final w1 = 2 * wl, h1 = 2 * hl;
-  final fields = <Int16List>[];
-  final lv = Int32List(h1 * wl); // vertical result, low-horizontal branch
-  final hv = Int32List(h1 * wl); // vertical result, high-horizontal branch
-  for (var c = 0; c < 4; c++) {
-    final base = c * hl * wl;
-    // Vertical inverse on columns: (LL2, LH2) -> lv, (HL2, HH2) -> hv.
-    for (var y = 0; y < hl; y++) {
-      final ya = y > 0 ? y - 1 : 0;
-      final yb = y < hl - 1 ? y + 1 : hl - 1;
-      for (var x = 0; x < wl; x++) {
-        final i = base + y * wl + x;
-        final ia = base + ya * wl + x;
-        final ib = base + yb * wl + x;
-        {
-          final d2 = lh2[i] - ((ll2[ia] - ll2[ib] + 2) >> 2);
-          final xe = ll2[i] - (d2 >> 1);
-          lv[2 * y * wl + x] = xe;
-          lv[(2 * y + 1) * wl + x] = xe + d2;
-        }
-        {
-          final d2 = hh2[i] - ((hl2[ia] - hl2[ib] + 2) >> 2);
-          final xe = hl2[i] - (d2 >> 1);
-          hv[2 * y * wl + x] = xe;
-          hv[(2 * y + 1) * wl + x] = xe + d2;
-        }
-      }
-    }
-    // Horizontal inverse along rows: (lv, hv) -> field.
-    final f = Int16List(w1 * h1);
-    for (var r = 0; r < h1; r++) {
-      final row = r * wl;
-      for (var x = 0; x < wl; x++) {
-        final xa = x > 0 ? x - 1 : 0;
-        final xb = x < wl - 1 ? x + 1 : wl - 1;
-        final d2 = hv[row + x] - ((lv[row + xa] - lv[row + xb] + 2) >> 2);
-        final xe = lv[row + x] - (d2 >> 1);
-        f[r * w1 + 2 * x] = xe;
-        f[r * w1 + 2 * x + 1] = xe + d2;
-      }
-    }
-    fields.add(f);
-  }
+  final n = wl * hl;
+  final fields = <Int16List>[
+    for (var c = 0; c < 4; c++)
+      inverseStage(
+        Int16List.sublistView(ll2, c * n, (c + 1) * n),
+        Int16List.sublistView(lh2, c * n, (c + 1) * n),
+        Int16List.sublistView(hl2, c * n, (c + 1) * n),
+        Int16List.sublistView(hh2, c * n, (c + 1) * n),
+        wl,
+        hl,
+      ),
+  ];
   return Ll1Fields(fields, w1, h1);
+}
+
+/// One inverse 2/6 wavelet stage on a single colour: the four sub-bands
+/// ([ll], [lh], [hl], [hh], each [w] x [h], row-major) give a 2w x 2h image.
+/// Vertical inverse on columns first, then horizontal inverse along rows.
+/// Lifting: D' = D - ((S[n-1] - S[n+1] + 2) >> 2); Xeven = S - (D' >> 1);
+/// Xodd = Xeven + D'. Edges are clamped.
+Int16List inverseStage(Int16List ll, Int16List lh, Int16List hl, Int16List hh,
+    int w, int h) {
+  final lv = Int32List(2 * h * w); // vertical result, low-horizontal branch
+  final hv = Int32List(2 * h * w); // vertical result, high-horizontal branch
+  for (var y = 0; y < h; y++) {
+    final ya = y > 0 ? y - 1 : 0;
+    final yb = y < h - 1 ? y + 1 : h - 1;
+    for (var x = 0; x < w; x++) {
+      final i = y * w + x;
+      final ia = ya * w + x;
+      final ib = yb * w + x;
+      {
+        final d2 = lh[i] - ((ll[ia] - ll[ib] + 2) >> 2);
+        final xe = ll[i] - (d2 >> 1);
+        lv[2 * y * w + x] = xe;
+        lv[(2 * y + 1) * w + x] = xe + d2;
+      }
+      {
+        final d2 = hh[i] - ((hl[ia] - hl[ib] + 2) >> 2);
+        final xe = hl[i] - (d2 >> 1);
+        hv[2 * y * w + x] = xe;
+        hv[(2 * y + 1) * w + x] = xe + d2;
+      }
+    }
+  }
+  final w2 = 2 * w;
+  final out = Int16List(w2 * 2 * h);
+  for (var r = 0; r < 2 * h; r++) {
+    final row = r * w;
+    for (var x = 0; x < w; x++) {
+      final xa = x > 0 ? x - 1 : 0;
+      final xb = x < w - 1 ? x + 1 : w - 1;
+      final d2 = hv[row + x] - ((lv[row + xa] - lv[row + xb] + 2) >> 2);
+      final xe = lv[row + x] - (d2 >> 1);
+      out[r * w2 + 2 * x] = xe;
+      out[r * w2 + 2 * x + 1] = xe + d2;
+    }
+  }
+  return out;
 }
 
 /// Colour preview for LL1 fields (R, (G1+G2)/2, B), see [rgbaFromDoubled].

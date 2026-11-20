@@ -1,7 +1,8 @@
 // 2026-11-19
-// H.264 export of marked ranges: half-res (LL1) decode in worker isolates,
-// frames piped to ffmpeg. One .mp4 per range; each camera frame becomes one
-// video frame at the chosen output rate (so playback is slow motion).
+// H.264 export of marked ranges: half-res (LL1, a quarter of the sensor
+// width) or full-res decode in worker isolates, frames piped to ffmpeg. One
+// .mp4 per range; each camera frame becomes one video frame at the chosen
+// output rate (so playback is slow motion).
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -9,6 +10,7 @@ import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'full.dart';
 import 'kwv_index.dart';
 import 'll1.dart';
 
@@ -41,16 +43,18 @@ class VideoItem {
     required this.refs,
     required this.count,
     required this.matrix,
+    this.full = false,
   });
   final String name; // output file name without extension
-  final int width; // clip (sensor) size; the video is a quarter of it
+  final int width; // clip (sensor) size; the video is a quarter of it, or all of it if [full]
   final int height;
   final List<FrameRef> refs;
   final int count;
   final List<double> matrix; // clip colour matrix (3x3, row-major)
+  final bool full; // decode every codestream: full sensor resolution
 
-  int get videoWidth => width ~/ 4;
-  int get videoHeight => height ~/ 4;
+  int get videoWidth => full ? width : width ~/ 4;
+  int get videoHeight => full ? height : height ~/ 4;
 }
 
 class VideoPlan {
@@ -89,8 +93,10 @@ class VideoJob {
 
   Future<void> _run(
       VideoPlan plan, String dest, String ffmpeg, void Function() onUpdate) async {
-    final workers = math.max(2, math.min(8, Platform.numberOfProcessors - 1));
+    final cores = math.max(2, math.min(8, Platform.numberOfProcessors - 1));
     for (final item in plan.items) {
+      // Full-res frames are 16x larger in memory: fewer in flight.
+      final workers = item.full ? math.max(2, cores ~/ 2) : cores;
       if (cancelled) return;
       final out = File('$dest${Platform.pathSeparator}${item.name}.mp4');
       if (out.existsSync()) {
@@ -183,11 +189,19 @@ _Batch _decodeBatch(VideoItem item, int start, int count, List<double>? black) {
   for (var k = start; k < start + count; k++) {
     final cur = item.refs[k];
     final next = k + 1 < item.refs.length ? item.refs[k + 1] : null;
-    final im = ll1ToRgba(
-      decodeLl1(readFrameStreams(cur, next), item.width, item.height),
-      matrix: item.matrix,
-      black: black,
-    );
+    final im = item.full
+        ? mosaicToRgba(
+            decodeMosaic(readFrameStreams(cur, next, count: 16), item.width, item.height),
+            item.width,
+            item.height,
+            matrix: item.matrix,
+            black: black,
+          )
+        : ll1ToRgba(
+            decodeLl1(readFrameStreams(cur, next), item.width, item.height),
+            matrix: item.matrix,
+            black: black,
+          );
     if (black == null) bl = im.black;
     out.add(im.rgba);
   }
