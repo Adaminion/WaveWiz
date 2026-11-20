@@ -1,4 +1,4 @@
-// 2026-11-17
+// 2026-11-20
 // Frame indexing of .kwv chunks. Reads only the 512 B header of each frame and
 // jumps over the codestream payload; never reads whole files.
 import 'dart:io';
@@ -120,12 +120,19 @@ class ClipIndex extends ChangeNotifier {
     _advance();
   }
 
-  /// Starts the background scan once.
+  /// Starts the background scan once. After a failure (e.g. the drive blinked
+  /// out) the next call retries, keeping the chunks that were already indexed;
+  /// without this the registry served the stale error forever.
   void ensureStarted() {
-    if (_started || complete) return;
+    if (complete || (_started && error == null)) return;
     _started = true;
+    error = null;
+    final todo = [
+      for (var i = 0; i < chunks.length; i++)
+        if (chunks[i] == null) i
+    ];
     final rp = ReceivePort();
-    Isolate.spawn(_scanWorker, [rp.sendPort, chunkPaths]).then((_) {}, onError: (Object e) {
+    Isolate.spawn(_scanWorker, [rp.sendPort, chunkPaths, todo]).then((_) {}, onError: (Object e) {
       error = e;
       notifyListeners();
     });
@@ -208,8 +215,9 @@ class ClipIndex extends ChangeNotifier {
 void _scanWorker(List<Object> args) {
   final port = args[0] as SendPort;
   final paths = (args[1] as List).cast<String>();
+  final todo = (args[2] as List).cast<int>();
   try {
-    for (var i = 0; i < paths.length; i++) {
+    for (final i in todo) {
       final c = scanChunk(paths[i]);
       port.send([i, c.offsets, c.size0, c.nFrame, c.fifo0, c.flag0, c.frameBytes]);
     }
