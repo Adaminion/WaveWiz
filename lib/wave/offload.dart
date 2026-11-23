@@ -1,4 +1,4 @@
-// 2026-11-17
+// 2026-11-23
 // Trimmed offload: copies chosen frame ranges, byte for byte, into new
 // camera-native clips (one clip folder per range). Sources are only read.
 import 'dart:io';
@@ -50,6 +50,33 @@ String outputName({
   final stamp = '${two(when.year % 100)}${two(when.month)}${two(when.day)}-${two(when.hour)}${two(when.minute)}';
   final n = (index + 1).toString().padLeft(count > 99 ? 3 : 2, '0');
   return [if (p.isNotEmpty) p, stamp, '${fps}fps', clip, n].join('-');
+}
+
+/// A folder this app exported: anything, then date-time-fps as written by
+/// [outputName], then the clip part.
+final RegExp _exportedName = RegExp(r'^(?:.*-)?\d{6}-\d{4}-\d+fps-(.+)$');
+
+/// The clip part of [clip]. A folder exported by this app is named
+/// prefix-date-time-fps-clip-number; exporting from it again would repeat all
+/// of that in the new name, so everything up to and including the fps part is
+/// dropped (`wavewiz-261120-1816-2032fps-c0011-01` gives `c0011-01`). Camera
+/// clip names such as `c0011` come back unchanged.
+String shortClipName(String clip) => _exportedName.firstMatch(clip)?.group(1) ?? clip;
+
+/// The clip names to put into the output names of one export of [clips]: the
+/// short form ([shortClipName]), except for clips that would then share a
+/// name (the same camera clip number exported on different days); those keep
+/// their full names so their outputs cannot collide.
+List<String> exportClipNames(List<String> clips) {
+  final short = [for (final c in clips) shortClipName(c)];
+  final uses = <String, int>{};
+  for (final s in short) {
+    uses.update(s.toLowerCase(), (n) => n + 1, ifAbsent: () => 1);
+  }
+  return [
+    for (var i = 0; i < clips.length; i++)
+      uses[short[i].toLowerCase()]! > 1 ? clips[i] : short[i]
+  ];
 }
 
 class OffloadJob {

@@ -89,6 +89,9 @@ void main() {
     expect(find.textContaining('c0011'), findsWidgets);
     expect(find.textContaining('c0011-01: frame'), findsNothing);
     expect(find.text('Export anyway'), findsOneWidget);
+    // The example name does not repeat the source folder's prefix, date and fps.
+    expect(find.textContaining('fps-c0011-01-01.mp4'), findsOneWidget);
+    expect(find.textContaining('fps-wavewiz-'), findsNothing);
   });
 
   testWidgets('export dialog has no warning for ranges of normal length', (tester) async {

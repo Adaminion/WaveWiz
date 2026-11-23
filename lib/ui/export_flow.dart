@@ -69,11 +69,15 @@ Future<void> runExportFlow(BuildContext context, List<ClipInfo> clips) async {
   if (choice == null || !context.mounted) return;
   AppStore.prefix = choice.prefix;
 
+  // Clips that are themselves exports give short names (no repeated
+  // prefix-date-time-fps), see exportClipNames.
+  final shortNames = exportClipNames([for (final p in pending) p.clip.name]);
+  final clipNames = {for (var i = 0; i < pending.length; i++) pending[i].clip.id: shortNames[i]};
   String nameFor(ExportPending p, int i) => outputName(
       prefix: choice.prefix,
       when: choice.when,
       fps: p.clip.fps.round(),
-      clip: p.clip.name,
+      clip: clipNames[p.clip.id]!,
       index: i,
       count: p.ranges.length);
 
@@ -271,7 +275,7 @@ class _ExportConfirmDialogState extends State<ExportConfirmDialog> {
         prefix: _prefix.text,
         when: _when,
         fps: first.clip.fps.round(),
-        clip: first.clip.name,
+        clip: exportClipNames([for (final p in widget.pending) p.clip.name]).first,
         index: 0,
         count: first.ranges.length);
     return AlertDialog(

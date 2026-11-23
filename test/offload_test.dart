@@ -1,4 +1,4 @@
-// 2026-11-17
+// 2026-11-23
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -79,6 +79,45 @@ void main() {
         'mybadname-261117-1245-2955fps-c1-012');
     expect(outputName(prefix: '', when: when, fps: 1548, clip: 'c1', index: 0, count: 1),
         '261117-1245-1548fps-c1-01');
+  });
+
+  test('exporting from an exported clip does not repeat prefix, date and fps', () {
+    expect(shortClipName('c0011'), 'c0011');
+    expect(shortClipName('wavewiz-261120-1816-2032fps-c0011-01'), 'c0011-01');
+    expect(shortClipName('261120-1816-2032fps-c0011-01'), 'c0011-01'); // empty prefix
+    expect(shortClipName('my-cat-2-261120-1816-2032fps-c0011-012'), 'c0011-012');
+    // Already doubled by an older version: everything before the clip part goes.
+    expect(shortClipName('wavewiz-261121-0757-2032fps-wavewiz-261120-1816-2032fps-c0011-01-01'),
+        'c0011-01-01');
+    // Not this app's pattern: left alone.
+    expect(shortClipName('holiday-2026-fps-test'), 'holiday-2026-fps-test');
+
+    final when = DateTime(2026, 11, 21, 7, 57);
+    expect(
+        outputName(
+            prefix: 'wavewiz',
+            when: when,
+            fps: 2032,
+            clip: exportClipNames(['wavewiz-261120-1816-2032fps-c0011-01']).single,
+            index: 0,
+            count: 1),
+        'wavewiz-261121-0757-2032fps-c0011-01-01');
+
+    // The same camera clip number from two shoots would give one name twice:
+    // those two keep their full names, the rest are shortened.
+    expect(
+        exportClipNames([
+          'wavewiz-261119-1924-1049fps-c0000-01',
+          'wavewiz-261122-1928-1049fps-c0000-01',
+          'wavewiz-261122-1948-1049fps-c0001-01',
+          'c0009',
+        ]),
+        [
+          'wavewiz-261119-1924-1049fps-c0000-01',
+          'wavewiz-261122-1928-1049fps-c0000-01',
+          'c0001-01',
+          'c0009',
+        ]);
   });
 
   test('marks survive a restart (saved to the store)', () {

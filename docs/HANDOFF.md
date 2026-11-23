@@ -106,3 +106,11 @@ swaps it in; moving the playhead drops it again. The status line says which is s
 - Thumbnails use a frame that has a successor where the chunk has one (the tail of a
   frame's data is in the next frame's slice).
 - `test/ui_test.dart` covers all of the above except the native panel itself.
+
+## Names when exporting from an exported clip (0.1.2+19)
+An exported folder is named prefix-date-time-fps-clip-number. Exporting from it again
+used to repeat all of that (`wavewiz-261121-0757-2032fps-wavewiz-261120-1816-2032fps-c0011-01-01`).
+`shortClipName` (`offload.dart`) now drops everything up to and including the fps part of
+the source name, giving `wavewiz-261121-0757-2032fps-c0011-01-01`. `exportClipNames`
+keeps the full source names for clips of one export that would otherwise share a short
+name (the same camera clip number from two shoots in one folder).
