@@ -1,4 +1,4 @@
-// 2026-11-19
+// 2026-11-23
 import 'dart:ui' as ui;
 
 import 'package:file_picker/file_picker.dart';
@@ -8,6 +8,7 @@ import '../app_store.dart';
 import '../wave/kwi.dart';
 import '../wave/ranges.dart';
 import 'clip_page.dart';
+import 'export_dialog.dart';
 import 'export_flow.dart';
 import 'frame_image.dart';
 
@@ -171,17 +172,18 @@ class _BrowserPageState extends State<BrowserPage> {
                 childAspectRatio: 1.25,
               ),
               itemCount: _clips.length,
-              itemBuilder: (_, i) => _ClipCard(clip: _clips[i]),
+              itemBuilder: (_, i) => ClipCard(clip: _clips[i]),
             ),
     );
   }
 }
 
-class _ClipCard extends StatelessWidget {
-  const _ClipCard({required this.clip});
+/// One clip in the folder grid: thumbnail with the clip's size on it (bottom
+/// left, always readable whatever the card width) and the number of marked
+/// ranges (top right); name and shooting details underneath.
+class ClipCard extends StatelessWidget {
+  const ClipCard({super.key, required this.clip});
   final ClipInfo clip;
-
-  String get _size => '${(clip.totalBytes / 1e9).toStringAsFixed(1)} GB';
 
   @override
   Widget build(BuildContext context) {
@@ -274,6 +276,27 @@ class _ClipCard extends StatelessWidget {
                       },
                     ),
                   ),
+                  Positioned(
+                    left: 6,
+                    bottom: 6,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.72),
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                        child: Text(
+                          fmtBytes(clip.totalBytes),
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontWeight: FontWeight.bold,
+                            fontSize: 13,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -285,13 +308,22 @@ class _ClipCard extends StatelessWidget {
                   Text(
                     clip.name,
                     style: Theme.of(context).textTheme.titleSmall,
-                  ),
-                  Text(
-                    '${clip.width}×${clip.height} @ ${clip.fps.round()} fps · '
-                    '${clip.shutterAngle.round()}° · $_size',
-                    style: Theme.of(context).textTheme.bodySmall,
-                    maxLines: 1,
+                    maxLines: 2,
                     overflow: TextOverflow.ellipsis,
+                  ),
+                  const SizedBox(height: 2),
+                  // Separate pieces that wrap onto a second line on a narrow
+                  // card instead of being cut off.
+                  Wrap(
+                    spacing: 10,
+                    children: [
+                      for (final t in [
+                        '${clip.width}×${clip.height}',
+                        '${clip.fps.round()} fps',
+                        '${clip.shutterAngle.round()}°',
+                      ])
+                        Text(t, style: Theme.of(context).textTheme.bodySmall),
+                    ],
                   ),
                 ],
               ),

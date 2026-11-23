@@ -1,4 +1,4 @@
-// 2026-11-19
+// 2026-11-23
 // LL2 (1/8-scale) preview decoding. LL2 is raw packed 10-bit data, LSB-first,
 // 4 colour fields per pixel. See docs/HANDOFF.md and the pixel mapping in
 // WAVE-Vivado hdmi_dark_frame.c (bitOffsetInLL2).
@@ -176,7 +176,10 @@ Future<Ll2Image> decodeThumbnail(String firstChunk, int w, int h, List<double> m
   return Isolate.run(() {
     final idx = scanChunk(firstChunk, maxFrames: 12);
     if (idx.length == 0) throw const FormatException('no frames');
-    final k = math.min(8, idx.length - 1);
+    // A frame that has a successor where possible: the end of a frame's data
+    // sits in the next frame's slice, so the very last frame of a short clip
+    // would decode with its bottom rows missing.
+    final k = math.max(0, math.min(8, idx.length - 2));
     FrameRef ref(int i) => FrameRef(firstChunk, idx.offsets[i], idx.size0[i],
         idx.fifo0[i], idx.flag0[i]);
     final cur = ref(k);

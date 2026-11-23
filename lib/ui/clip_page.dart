@@ -1,4 +1,4 @@
-// 2026-11-20
+// 2026-11-23
 import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
@@ -15,6 +15,18 @@ import '../wave/ranges.dart';
 import 'export_flow.dart';
 import 'frame_image.dart';
 import 'timeline.dart';
+
+/// Moves a playhead at [pos] by [dt] seconds at [rate] frames per second in
+/// direction [dir] (+1 forward, -1 back) over frames 0..[last]. `ended` is
+/// true once it has run into the end it is heading for. Only that end stops
+/// playback: the first tick of a ticker has dt = 0, so stopping at either end
+/// made playing forward from the first frame (or back from the last) a no-op.
+({double pos, bool ended}) advancePlayhead(double pos, int dir, double rate, double dt, int last) {
+  final p = pos + dir * rate * dt;
+  if (dir > 0 && p >= last) return (pos: last.toDouble(), ended: true);
+  if (dir < 0 && p <= 0) return (pos: 0, ended: true);
+  return (pos: p.clamp(0, last).toDouble(), ended: false);
+}
 
 /// Opens a clip: indexes frames in the background, scrubs LL2 previews, and
 /// lets you mark any number of In/Out ranges to export. Nothing auto-plays.
@@ -196,11 +208,9 @@ class _ClipPageState extends State<ClipPage> with SingleTickerProviderStateMixin
     _lastTick = elapsed;
     if (dt > 0.1) dt = 0.1; // don't jump after a stall
     final last = math.max(_index.frameCount - 1, 0);
-    _pos += _dir * _ladder[_level] * dt;
-    if (_pos >= last || _pos <= 0) {
-      _pos = _pos.clamp(0, last).toDouble();
-      _stop();
-    }
+    final step = advancePlayhead(_pos, _dir, _ladder[_level], dt, last);
+    _pos = step.pos;
+    if (step.ended) _stop();
     final f = _pos.floor();
     if (f != _frame) _show(f, fromTick: true);
   }

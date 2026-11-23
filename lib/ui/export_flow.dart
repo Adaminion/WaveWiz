@@ -1,7 +1,6 @@
-// 2026-11-19
+// 2026-11-23
 import 'dart:math' as math;
 
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
 import '../app_store.dart';
@@ -11,7 +10,12 @@ import '../wave/offload.dart';
 import '../wave/ranges.dart';
 import '../wave/video_export.dart';
 import 'export_dialog.dart';
+import 'folder_picker.dart';
 import 'video_dialog.dart';
+
+/// Ranges shorter than this many frames are flagged before exporting (one
+/// second of video at 24 fps). Pressing I and O on the same frame gives 1.
+const int kShortRangeFrames = 24;
 
 /// Exports every marked range of [clips] that has not been exported yet (clips
 /// without such ranges are skipped): pick destination → wait for frame
@@ -24,12 +28,11 @@ Future<void> runExportFlow(BuildContext context, List<ClipInfo> clips) async {
   ];
   if (marked.isEmpty) return;
 
-  final uri = await FilePicker.pickDirectory(
-    dialogTitle: 'Choose where to export the ranges',
+  final dest = await pickDestinationFolder(
+    title: 'Choose where to export the ranges',
     initialDirectory: AppStore.lastExportFolder,
   );
-  if (uri == null || !context.mounted) return;
-  final dest = uri.toFilePath();
+  if (dest == null || !context.mounted) return;
   AppStore.lastExportFolder = dest;
 
   final indexes = {for (final c in marked) c.id: ClipIndex.forClip(c)};
@@ -44,7 +47,7 @@ Future<void> runExportFlow(BuildContext context, List<ClipInfo> clips) async {
 
   // Frame runs per clip and range (+1 frame: the end frame's data can spill
   // into the next frame's slice).
-  final pending = <_Pending>[];
+  final pending = <ExportPending>[];
   for (final c in marked) {
     final idx = indexes[c.id]!;
     final last = idx.frameCount - 1;
@@ -59,14 +62,14 @@ Future<void> runExportFlow(BuildContext context, List<ClipInfo> clips) async {
     ));
   }
 
-  final choice = await showDialog<_Choice>(
+  final choice = await showDialog<ExportChoice>(
     context: context,
-    builder: (_) => _ConfirmDialog(pending: pending, dest: dest),
+    builder: (_) => ExportConfirmDialog(pending: pending, dest: dest),
   );
   if (choice == null || !context.mounted) return;
   AppStore.prefix = choice.prefix;
 
-  String nameFor(_Pending p, int i) => outputName(
+  String nameFor(ExportPending p, int i) => outputName(
       prefix: choice.prefix,
       when: choice.when,
       fps: p.clip.fps.round(),
@@ -139,8 +142,10 @@ Future<void> runExportFlow(BuildContext context, List<ClipInfo> clips) async {
   }
 }
 
-typedef _Pending = ({ClipInfo clip, List<FrameRange> frames, List<List<RunData>> ranges});
-typedef _Choice = ({String prefix, DateTime when, bool camera, bool video, int fps, bool full});
+/// What one clip contributes to an export: its merged ranges ([frames]) and
+/// the frame runs to copy for each of them ([ranges]).
+typedef ExportPending = ({ClipInfo clip, List<FrameRange> frames, List<List<RunData>> ranges});
+typedef ExportChoice = ({String prefix, DateTime when, bool camera, bool video, int fps, bool full});
 
 class _IndexWait extends StatefulWidget {
   const _IndexWait({required this.clips, required this.indexes});
@@ -198,15 +203,18 @@ class _IndexWaitState extends State<_IndexWait> {
   }
 }
 
-class _ConfirmDialog extends StatefulWidget {
-  const _ConfirmDialog({required this.pending, required this.dest});
-  final List<_Pending> pending;
+/// Asks what to export (camera files, video), shows what it amounts to and
+/// warns about ranges that are too short to be meant. Pops an [ExportChoice],
+/// or null on Cancel.
+class ExportConfirmDialog extends StatefulWidget {
+  const ExportConfirmDialog({super.key, required this.pending, required this.dest});
+  final List<ExportPending> pending;
   final String dest;
   @override
-  State<_ConfirmDialog> createState() => _ConfirmDialogState();
+  State<ExportConfirmDialog> createState() => _ExportConfirmDialogState();
 }
 
-class _ConfirmDialogState extends State<_ConfirmDialog> {
+class _ExportConfirmDialogState extends State<ExportConfirmDialog> {
   final TextEditingController _prefix = TextEditingController(text: AppStore.prefix);
   final DateTime _when = DateTime.now();
   bool _camera = true;
@@ -222,14 +230,23 @@ class _ConfirmDialogState extends State<_ConfirmDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
     var bytes = 0, frames = 0, vframes = 0, folders = 0;
     final lines = <String>[];
+    final short = <String>[];
     for (final p in widget.pending) {
       var b = 0, f = 0;
       for (final r in p.ranges) {
         for (final run in r) {
           b += run.lengths.fold(0, (a, l) => a + l);
           f += run.lengths.length;
+        }
+      }
+      for (final r in p.frames) {
+        if (r.length < kShortRangeFrames) {
+          short.add(r.length == 1
+              ? '${p.clip.name}: frame ${r.start + 1} only (1 frame)'
+              : '${p.clip.name}: frames ${r.start + 1} → ${r.end + 1} (${r.length} frames)');
         }
       }
       final n = p.ranges.length;
@@ -258,6 +275,8 @@ class _ConfirmDialogState extends State<_ConfirmDialog> {
         index: 0,
         count: first.ranges.length);
     return AlertDialog(
+      // The whole content scrolls when the window is too small for it.
+      scrollable: true,
       title: Text('Export $folders range${folders == 1 ? '' : 's'}?'),
       content: SizedBox(
         width: 520,
@@ -265,6 +284,32 @@ class _ConfirmDialogState extends State<_ConfirmDialog> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            if (short.isNotEmpty) ...[
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  color: cs.errorContainer,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.all(10),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Icon(Icons.warning_amber_rounded, color: cs.onErrorContainer),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Very short range${short.length == 1 ? '' : 's'}. Marked by mistake?\n'
+                          '${short.join('\n')}',
+                          style: TextStyle(color: cs.onErrorContainer),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+            ],
             Wrap(spacing: 8, children: [
               FilterChip(
                 label: const Text('Camera files'),
@@ -279,31 +324,42 @@ class _ConfirmDialogState extends State<_ConfirmDialog> {
             ]),
             const SizedBox(height: 12),
             if (_video) ...[
-              Row(children: [
-                const Text('Resolution  '),
-                SegmentedButton<bool>(
-                  segments: const [
-                    ButtonSegment(value: true, label: Text('Full')),
-                    ButtonSegment(value: false, label: Text('Half (fast)')),
-                  ],
-                  selected: {_full},
-                  onSelectionChanged: (v) => setState(() => _full = v.first),
-                ),
-              ]),
+              // Rows, not Wraps: SegmentedButton cannot be measured inside a
+              // Wrap in a dialog (its dry layout reads the real constraints).
+              // FittedBox shrinks a row that is wider than a narrow window.
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: Row(mainAxisSize: MainAxisSize.min, children: [
+                  const Text('Resolution  '),
+                  SegmentedButton<bool>(
+                    segments: const [
+                      ButtonSegment(value: true, label: Text('Full')),
+                      ButtonSegment(value: false, label: Text('Half (fast)')),
+                    ],
+                    selected: {_full},
+                    onSelectionChanged: (v) => setState(() => _full = v.first),
+                  ),
+                ]),
+              ),
               const SizedBox(height: 8),
-              Row(children: [
-                const Text('Play back at  '),
-                SegmentedButton<int>(
-                  segments: const [
-                    ButtonSegment(value: 24, label: Text('24')),
-                    ButtonSegment(value: 30, label: Text('30')),
-                    ButtonSegment(value: 60, label: Text('60')),
-                  ],
-                  selected: {_fps},
-                  onSelectionChanged: (v) => setState(() => _fps = v.first),
-                ),
-                const Text('  fps'),
-              ]),
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: Row(mainAxisSize: MainAxisSize.min, children: [
+                  const Text('Play back at  '),
+                  SegmentedButton<int>(
+                    segments: const [
+                      ButtonSegment(value: 24, label: Text('24')),
+                      ButtonSegment(value: 30, label: Text('30')),
+                      ButtonSegment(value: 60, label: Text('60')),
+                    ],
+                    selected: {_fps},
+                    onSelectionChanged: (v) => setState(() => _fps = v.first),
+                  ),
+                  const Text('  fps'),
+                ]),
+              ),
               const SizedBox(height: 12),
             ],
             for (final l in lines) Text(l),
@@ -336,9 +392,9 @@ class _ConfirmDialogState extends State<_ConfirmDialog> {
         FilledButton(
           onPressed: !_camera && !_video
               ? null
-              : () => Navigator.pop(context,
+              : () => Navigator.pop<ExportChoice>(context,
                   (prefix: _prefix.text, when: _when, camera: _camera, video: _video, fps: _fps, full: _full)),
-          child: const Text('Export'),
+          child: Text(short.isEmpty ? 'Export' : 'Export anyway'),
         ),
       ],
     );

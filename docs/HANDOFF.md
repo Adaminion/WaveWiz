@@ -83,3 +83,26 @@ Scrubbing and playback show the LL2 preview. Once the playhead has rested 250 ms
 (and nothing is playing), `clip_page.dart` decodes that frame at full resolution
 (`decodeFrameFull`, own isolate, own black level from the first full decode) and
 swaps it in; moving the playhead drops it again. The status line says which is shown.
+
+## Export dialog, folder panel, clip cards, playback start (0.1.1+18)
+- A "dead" clip (shows a picture, will not scrub or play) reported on 2026-11-23 was a
+  one-frame export: I and O pressed on the same frame of the source clip. The export
+  writes the range plus one spill frame, so such a folder holds 2 frames. The confirm
+  dialog (`ExportConfirmDialog` in `export_flow.dart`) now lists ranges shorter than
+  `kShortRangeFrames` (24) in a warning box and its button reads "Export anyway".
+- The confirm dialog is `scrollable`, so it no longer overflows a small window. Do not
+  put a `SegmentedButton` inside a `Wrap` in a dialog: its dry layout reads the real
+  constraints and layout throws. Rows in a `FittedBox` are used instead.
+- Export destination: `pickDestinationFolder` (`folder_picker.dart`) calls the app's own
+  `NSOpenPanel` on macOS through the `wavewiz/folders` channel registered in
+  `macos/Runner/MainFlutterWindow.swift`, with `canCreateDirectories` (New Folder
+  button). The file_picker plugin's folder panel has none; it remains the fallback and
+  is still used for "Open folder". Native change: needs a full rebuild, not a hot restart.
+- Clip cards (`ClipCard`): total size as a badge on the thumbnail (bottom left), details
+  below in a `Wrap` so nothing is cut off on narrow cards.
+- Playback: `advancePlayhead` stops only at the end being played towards. A ticker's
+  first tick has dt = 0, so the old either-end rule made Space/L from the first frame
+  (and J from the last) do nothing.
+- Thumbnails use a frame that has a successor where the chunk has one (the tail of a
+  frame's data is in the next frame's slice).
+- `test/ui_test.dart` covers all of the above except the native panel itself.
