@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:wavewiz/ui/browser_page.dart';
 import 'package:wavewiz/ui/clip_page.dart';
+import 'package:wavewiz/ui/export_dialog.dart';
 import 'package:wavewiz/ui/export_flow.dart';
 import 'package:wavewiz/ui/folder_picker.dart';
 import 'package:wavewiz/wave/kwi.dart';
@@ -61,6 +62,15 @@ Future<void> _pumpDialog(WidgetTester tester, List<ExportPending> pending) async
 }
 
 void main() {
+  test('elapsed time and estimate text', () {
+    expect(fmtDuration(42), '42 s');
+    expect(fmtDuration(185), '3 min 05 s');
+    expect(fmtDuration(3720), '1 h 02 min');
+    expect(fmtElapsedEta(60, 0.25, true), 'Elapsed 1 min 00 s  ·  about 3 min 00 s left');
+    expect(fmtElapsedEta(2, 0.5, true), 'Elapsed 2 s'); // too early to guess
+    expect(fmtElapsedEta(90, 1, false), 'Elapsed 1 min 30 s');
+  });
+
   test('playback only stops at the end it is heading for', () {
     // A ticker's first tick has dt = 0: that must not stop playback at the
     // first frame (forward) or the last frame (backward).

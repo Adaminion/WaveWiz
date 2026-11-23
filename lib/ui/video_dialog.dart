@@ -1,9 +1,11 @@
-// 2026-11-19
+// 2026-11-23
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
 
 import '../wave/video_export.dart';
+import 'export_dialog.dart' show fmtElapsedEta;
 
 /// Shows video export progress. Closes itself never; the user dismisses it
 /// with Cancel (while running) or Close (when done). Returns true if
@@ -29,6 +31,7 @@ class _VideoDialog extends StatefulWidget {
 class _VideoDialogState extends State<_VideoDialog> {
   late final VideoJob _job;
   final Stopwatch _clock = Stopwatch()..start();
+  late final Timer _tick;
 
   @override
   void initState() {
@@ -36,10 +39,15 @@ class _VideoDialogState extends State<_VideoDialog> {
     _job = VideoJob.start(widget.plan, widget.dest, widget.ffmpeg, () {
       if (mounted) setState(() {});
     });
+    _tick = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (_job.finished) _clock.stop();
+      if (mounted) setState(() {});
+    });
   }
 
   @override
   void dispose() {
+    _tick.cancel();
     if (!_job.finished) _job.cancel();
     super.dispose();
   }
@@ -69,6 +77,7 @@ class _VideoDialogState extends State<_VideoDialog> {
             const SizedBox(height: 8),
             Text('${_job.doneFrames} of $total frames'
                 '${rate > 0 ? '  ·  ${rate.toStringAsFixed(0)} frames/s' : ''}'),
+            Text(fmtElapsedEta(secs, frac, !_job.finished)),
             const SizedBox(height: 8),
             for (final o in _job.outputs) Text('✓ $o', style: Theme.of(context).textTheme.bodySmall),
             if (_job.error != null)

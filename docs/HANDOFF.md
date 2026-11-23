@@ -114,3 +114,9 @@ used to repeat all of that (`wavewiz-261121-0757-2032fps-wavewiz-261120-1816-203
 the source name, giving `wavewiz-261121-0757-2032fps-c0011-01-01`. `exportClipNames`
 keeps the full source names for clips of one export that would otherwise share a short
 name (the same camera clip number from two shoots in one folder).
+
+## Elapsed time and estimate in progress dialogs (0.1.3+20)
+The video export and offload dialogs show "Elapsed … · about … left" (`fmtElapsedEta`,
+`export_dialog.dart`), refreshed every second; the clock stops when the job finishes. The
+estimate is linear from progress so far and appears after 3 s. Video export may speed up or
+slow down between clips (different resolutions), so treat it as rough.
