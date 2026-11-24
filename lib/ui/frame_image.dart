@@ -1,4 +1,4 @@
-// 2026-11-19
+// 2026-11-24
 import 'dart:async';
 import 'dart:ui' as ui;
 
@@ -21,8 +21,10 @@ class ThumbnailService {
   final List<void Function()> _queue = [];
   static const int _maxParallel = 2;
 
-  Future<ui.Image?> thumbnail(String firstChunk, int w, int h, List<double> matrix) =>
-      _cache.putIfAbsent(firstChunk, () => _run(firstChunk, w, h, matrix));
+  Future<ui.Image?> thumbnail(String clipId, String firstChunk, int w, int h, List<double> matrix) =>
+      // Keyed by clip id too: the camera reuses folder names (c0000, …) after a
+      // format or a new shoot, so the path alone would show an older picture.
+      _cache.putIfAbsent('$clipId|$firstChunk', () => _run(firstChunk, w, h, matrix));
 
   Future<ui.Image?> _run(String chunk, int w, int h, List<double> matrix) {
     final c = Completer<ui.Image?>();

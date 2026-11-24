@@ -1,4 +1,4 @@
-// 2026-11-23
+// 2026-11-24
 import 'dart:ui' as ui;
 
 import 'package:file_picker/file_picker.dart';
@@ -204,6 +204,7 @@ class ClipCard extends StatelessWidget {
                     color: Colors.black,
                     child: FutureBuilder<ui.Image?>(
                       future: ThumbnailService.instance.thumbnail(
+                        clip.id,
                         clip.chunkPaths.first,
                         clip.width,
                         clip.height,

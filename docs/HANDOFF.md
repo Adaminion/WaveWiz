@@ -120,3 +120,9 @@ The video export and offload dialogs show "Elapsed … · about … left" (`fmtE
 `export_dialog.dart`), refreshed every second; the clock stops when the job finishes. The
 estimate is linear from progress so far and appears after 3 s. Video export may speed up or
 slow down between clips (different resolutions), so treat it as rough.
+
+## Stale thumbnails after a new shoot (0.1.4+21)
+`ThumbnailService` cached by the first chunk's path only. The camera reuses folder names
+(`c0000`, …), so reopening the card after a new shoot showed the old pictures. The key now
+includes the clip id (name, size, chunk count, header hash). The clip list itself was
+always rescanned on open.
