@@ -2,7 +2,8 @@
 // H.264 export of marked ranges: half-res (LL1, a quarter of the sensor
 // width) or full-res decode in worker isolates, frames piped to ffmpeg. One
 // .mp4 per range; each camera frame becomes one video frame at the chosen
-// output rate (so playback is slow motion).
+// output rate (so playback is slow motion). The edge rows are cut off, see
+// [videoCrop].
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -36,6 +37,32 @@ String? findFfmpeg() {
   return null;
 }
 
+/// Rows cut from the top and from the bottom of a full-resolution picture
+/// before it goes into a video: what is left is exactly the picture Wave
+/// Player exports (its row y is row y + 6 of the decode; measured on its
+/// exports of 2048x576 and 2048x256 clips). Measured on the decode itself:
+/// the last two sensor rows of a decoded frame are the first two of the next
+/// frame, and the first two are damaged at the frame edge. See
+/// docs/HANDOFF.md, "Edge rows".
+const int kCropTop = 6;
+const int kCropBottom = 2;
+
+/// Rows cut from the top and the bottom of a decoded picture of a clip
+/// [height] rows high: [kCropTop] and [kCropBottom] at full resolution; at a
+/// quarter of it one row each (the last row there is half the next frame's).
+/// Nothing if that would leave no picture.
+({int top, int bottom}) videoCrop(int height, {required bool full}) {
+  final top = full ? kCropTop : 1, bottom = full ? kCropBottom : 1;
+  return (full ? height : height ~/ 4) > top + bottom ? (top: top, bottom: bottom) : (top: 0, bottom: 0);
+}
+
+/// Size of the video made from a [width] x [height] clip.
+({int width, int height}) videoSize(int width, int height, {required bool full}) {
+  final d = full ? 1 : 4;
+  final c = videoCrop(height, full: full);
+  return (width: width ~/ d, height: height ~/ d - c.top - c.bottom);
+}
+
 /// One range to render: [count] frames, the first of them frame [first] of
 /// the record [refs] starts with.
 class VideoItem {
@@ -52,7 +79,7 @@ class VideoItem {
     this.full = false,
   });
   final String name; // output file name without extension
-  final int width; // clip (sensor) size; the video is a quarter of it, or all of it if [full]
+  final int width; // clip (sensor) size; the video is a quarter of it, or all of it if [full], less the edge rows
   final int height;
 
   /// The records that hold the frames, in order, then (if there is one) the
@@ -66,8 +93,8 @@ class VideoItem {
   final BlackMap? black; // dark-frame black level for the video size; null = estimate
   final bool full; // decode every codestream: full sensor resolution
 
-  int get videoWidth => full ? width : width ~/ 4;
-  int get videoHeight => full ? height : height ~/ 4;
+  int get videoWidth => videoSize(width, height, full: full).width;
+  int get videoHeight => videoSize(width, height, full: full).height;
 
   /// Records the frames are in (the record after them not counted).
   int get records => (first + count + subs - 1) ~/ subs;
@@ -255,6 +282,7 @@ Future<_Batch> _decode(_Job job) => Isolate.run(() => _decodeJob(job));
 _Batch _decodeJob(_Job job) {
   final out = <Uint8List>[];
   var bl = job.black;
+  final crop = videoCrop(job.height, full: job.full);
   for (var r = 0; r < job.records; r++) {
     final from = math.max(job.lo, r * job.subs), to = math.min(job.hi, (r + 1) * job.subs);
     if (from >= to) continue;
@@ -267,7 +295,9 @@ _Batch _decodeJob(_Job job) {
           ? mosaicToRgba(readMosaic(reader), job.width, job.height, matrix: job.matrix, black: bl)
           : ll1ToRgba(reader.ll1(), matrix: job.matrix, black: bl);
       bl ??= im.black;
-      out.add(im.rgba);
+      // Without the edge rows (a copy: the picture's buffer is not kept).
+      final row = im.width * 4;
+      out.add(im.rgba.sublist(crop.top * row, (im.height - crop.bottom) * row));
     }
   }
   return _Batch(out, bl);

@@ -1,4 +1,4 @@
-// 2026-11-19
+// 2026-11-28
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -62,7 +62,8 @@ void main() {
           ['-v', 'error', '-select_streams', 'v:0', '-count_frames',
            '-show_entries', 'stream=width,height,nb_read_frames,codec_name',
            '-of', 'csv=p=0', '${dest.path}/clip.mp4']);
-      expect((probe.stdout as String).trim(), 'h264,1024,768,20');
+      // A quarter of 4096x3072, less one row at the top and one at the bottom.
+      expect((probe.stdout as String).trim(), 'h264,1024,766,20');
       // An existing file is never overwritten.
       final again = VideoJob.start(VideoPlan([item], 24), dest.path, ff, () {});
       while (!again.finished) {

@@ -171,7 +171,8 @@ of 11/11/11), brighter towards the right of the frame.
   (c0000-01) and 31.9 -> 3.2 (c0010-01); background 12/12/12 against 13/12/13. Left over: blue
   in dim warm areas is about 6 lower than native. Colour stage time is unchanged (21 ms per
   2K frame).
-- Wave Player crops 8 rows (4 top, 4 bottom) and numbers frames per sensor frame, see next.
+- Wave Player cuts 8 rows (6 from the top and 2 from the bottom of our decode, see "Edge rows"
+  below) and numbers sensor frames, see next.
 
 ## Several sensor frames per record (0.1.6+23)
 At reduced heights one record (512 B header + 16 codestream slices) holds more than one
@@ -227,11 +228,33 @@ Code:
 - Tests: `test/subframe_test.dart` (index, marks, every frame of a record at each size on a
   2K and a 4K clip, offload, export) and one clip-page test in `ui_test.dart`.
 
-Seen while checking, not changed: the bottom 2 to 4 rows of every frame carry a faint echo
-of the top of the next frame (the camera's wavelet runs across frame boundaries; the decoder
-clamps the edges). This is the same for single-frame records and is probably why Wave Player
-crops 4 rows top and bottom.
-
 Test footage of 2026-11-28 (`~/Movies/wavewiz tests/261128`, a slate and a flip clock):
 c0000 4096x3072 150 fps, c0001 4096x704 150, c0002 2048x960 360, c0003 and c0004 2048x512
 360, c0005 2048x640 2408, c0006 4096x3072 300 (shutter 90), c0007 2048x512 2955.
+
+## Edge rows cut from video exports (0.1.7+24)
+Video frames are now the picture Wave Player exports: rows 6 .. h-3 of the full-resolution
+decode (`kCropTop` 6, `kCropBottom` 2, `videoCrop` / `videoSize` in `video_export.dart`), so a
+2048x576 clip gives 2048x568 as it does there. Half-res video loses one row at the top and
+one at the bottom. The clip page still shows every decoded row. The confirm dialog shows the
+cut size and says so.
+
+Why those rows (measured 2026-11-28, mosaic rows of the same Bayer parity correlated):
+- **The last two rows of a decoded frame are the first two rows of the next frame.** On a
+  static scene they match the top rows (0.96 to 0.99) better than the rows just above them
+  (0.84 to 0.97). So a frame's window in the streams starts at its sensor row 2 and ends
+  with rows 0 and 1 of the frame after: our row r is true row r + 2. Two sensor rows are one
+  row of a colour field, which points at the camera's stage-1 vertical wavelet pairing rows
+  one field row late (an inference from the pictures, not read in the firmware source).
+- **The first two rows are damaged** (correlation with the rows below 0.34 and -0.54 where
+  the rest has 0.95 and more): at the top the encoder used the frame before as neighbour,
+  the decoder clamps.
+- **Wave Player's row y is our row y + 6** (best offset against its exports of c0000-01 and
+  c0010-01 inside a detailed region: correlation of vertical edges 0.675 at 6, 0.658 at 5,
+  0.653 at 7; the same from the luma error). So it drops the true first 8 rows of a frame
+  and nothing at the bottom. With the 6 / 2 cut our exported mp4 and its mov line up at
+  shift 0 on both clips.
+- At a quarter size the stage-1 shift does not exist, but the last row is half this frame's
+  bottom and half the next frame's top, and the first has the clamped edge: one row each.
+- Not done: moving the two rows to where they belong (top of the next frame). Nobody needs
+  them while Wave Player's area is the target.

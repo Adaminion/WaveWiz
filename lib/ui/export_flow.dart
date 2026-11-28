@@ -279,8 +279,8 @@ class _ExportConfirmDialogState extends State<ExportConfirmDialog> {
       }
       if (_video) {
         vframes += vf;
-        final d = _full ? 1 : 4;
-        parts.add('video $vf frames → ${p.clip.width ~/ d}×${p.clip.height ~/ d}');
+        final size = videoSize(p.clip.width, p.clip.height, full: _full);
+        parts.add('video $vf frames → ${size.width}×${size.height}');
       }
       lines.add(parts.join(' · '));
     }
@@ -401,7 +401,8 @@ class _ExportConfirmDialogState extends State<ExportConfirmDialog> {
             Text('Names: prefix-date-time-fps-clip-number\n'
                 'e.g. $example${_video ? '.mp4' : ''}'
                 '${_camera && _video ? '  (and a folder of the same name)' : ''}'
-                '${_video ? (_full ? '\nVideo is full sensor resolution, decoded from the camera files.' : '\nVideo is half-res (quarter width), decoded from the camera files.') : ''}'),
+                '${_video ? (_full ? '\nVideo is full sensor resolution, decoded from the camera files.' : '\nVideo is half-res (quarter width), decoded from the camera files.') : ''}'
+                '${_video ? '\nEdge rows are cut off as in Wave Player (${kCropTop + kCropBottom} sensor rows).' : ''}'),
           ],
         ),
       ),

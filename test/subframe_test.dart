@@ -64,6 +64,25 @@ double _diff(Ll2Image big, Ll2Image small) {
 }
 
 void main() {
+  test('video frames lose the edge rows, like Wave Player exports', () {
+    // Full resolution: 6 sensor rows at the top and 2 at the bottom.
+    expect(videoCrop(576, full: true), (top: 6, bottom: 2));
+    expect(videoSize(2048, 576, full: true), (width: 2048, height: 568));
+    expect(videoSize(2048, 256, full: true), (width: 2048, height: 248));
+    expect(videoSize(4096, 3072, full: true), (width: 4096, height: 3064));
+    // A quarter of it: one row each.
+    expect(videoCrop(576, full: false), (top: 1, bottom: 1));
+    expect(videoSize(2048, 576, full: false), (width: 512, height: 142));
+    expect(videoSize(4096, 3072, full: false), (width: 1024, height: 766));
+    // Heights stay even (H.264 4:2:0) for every height the camera records.
+    for (var h = 64; h <= 3072; h += 64) {
+      expect(videoSize(4096, h, full: true).height.isEven, isTrue);
+      expect(videoSize(4096, h, full: false).height.isEven, isTrue);
+    }
+    // Nothing is cut from a picture too small to spare the rows.
+    expect(videoSize(64, 8, full: true).height, 8);
+  });
+
   test('frames per record follow from the size of codestream 0', () {
     expect(framesPerRecord(2048, 1024, 5 * 256 * 128), 1);
     expect(framesPerRecord(2048, 512, 3 * 5 * 256 * 64), 3);
@@ -282,11 +301,14 @@ void main() {
     expect(item.records, 4);
     expect(item.first, 1);
 
+    // The same frame decoded on its own, less the edge row at top and bottom
+    // that the video leaves out.
+    expect([item.videoWidth, item.videoHeight], [c.width ~/ 4, c.height ~/ 4 - 2]);
     Uint8List direct(int g) {
       final cur = idx.frame(g)!;
-      return ll1ToRgba(decodeLl1(readFrameStreams(cur, idx.after(g)), c.width, c.height, sub: cur.sub),
-              matrix: c.colorMatrix, black: item.black)
-          .rgba;
+      final im = ll1ToRgba(decodeLl1(readFrameStreams(cur, idx.after(g)), c.width, c.height, sub: cur.sub),
+          matrix: c.colorMatrix, black: item.black);
+      return im.rgba.sublist(im.width * 4, (im.height - 1) * im.width * 4);
     }
 
     // Worker batches of one and of three records give frames 4..14 in order.
@@ -295,6 +317,17 @@ void main() {
     for (var k = 0; k < frames.length; k++) {
       expect(frames[k], direct(start + k), reason: 'frame ${start + k}');
     }
+    // Full resolution: rows 6 .. h-3 of the decoded frame.
+    final fullItem = VideoItem(
+        name: 'f', width: c.width, height: c.height, refs: idx.records(8, 8), subs: n,
+        first: 2, count: 1, matrix: c.colorMatrix, black: c.blackMap(c.width, c.height), full: true);
+    expect([fullItem.videoWidth, fullItem.videoHeight], [c.width, c.height - 8]);
+    final whole = mosaicToRgba(
+        decodeMosaic(readFrameStreams(idx.frame(8)!, idx.after(8), count: 16), c.width, c.height, sub: 2),
+        c.width, c.height, matrix: c.colorMatrix, black: fullItem.black);
+    expect(decodeItemRecords(fullItem, 0, 1).single,
+        whole.rgba.sublist(6 * c.width * 4, (c.height - 2) * c.width * 4));
+
     // A range inside one record.
     final inside = VideoItem(
         name: 'x', width: c.width, height: c.height, refs: idx.records(7, 7), subs: n,
@@ -315,7 +348,7 @@ void main() {
           ff.replaceFirst(RegExp(r'ffmpeg(\.exe)?$'), 'ffprobe'),
           ['-v', 'error', '-select_streams', 'v:0', '-count_frames',
            '-show_entries', 'stream=width,height,nb_read_frames', '-of', 'csv=p=0', '${dest.path}/clip.mp4']);
-      expect((probe.stdout as String).trim(), '512,128,11');
+      expect((probe.stdout as String).trim(), '512,126,11');
     } finally {
       dest.deleteSync(recursive: true);
     }
