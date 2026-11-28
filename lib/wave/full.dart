@@ -1,4 +1,4 @@
-// 2026-11-19
+// 2026-11-27
 // Full-resolution decoding. Stage 1 adds one more inverse 2/6 wavelet step on
 // top of LL1: codestreams cs4..cs15 hold LH1, HL1 and HH1 for each of the four
 // colour fields (variable-length coded like the stage-2 details). The result
@@ -10,6 +10,7 @@
 import 'dart:isolate';
 import 'dart:typed_data';
 
+import 'dark_frame.dart';
 import 'kwv_index.dart';
 import 'll1.dart';
 import 'll2.dart';
@@ -126,14 +127,14 @@ Uint16List demosaicDoubled(Int16List m, int w, int h) {
 
 /// Colour image from a decoded mosaic, see [rgbaFromDoubled].
 Ll2Image mosaicToRgba(Int16List mosaic, int w, int h,
-    {required List<double> matrix, List<double>? black}) {
+    {required List<double> matrix, BlackMap? black}) {
   return rgbaFromDoubled(demosaicDoubled(mosaic, w, h), w, h,
       matrix: matrix, black: black);
 }
 
 /// Decodes frame [cur] at full resolution (w x h RGBA) off the UI isolate.
 Future<Ll2Image> decodeFrameFull(FrameRef cur, FrameRef? next, int w, int h,
-    {required List<double> matrix, List<double>? black}) {
+    {required List<double> matrix, BlackMap? black}) {
   return Isolate.run(() {
     final fs = readFrameStreams(cur, next, count: 16);
     return mosaicToRgba(decodeMosaic(fs, w, h), w, h, matrix: matrix, black: black);

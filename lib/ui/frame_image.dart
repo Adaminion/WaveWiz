@@ -1,4 +1,4 @@
-// 2026-11-24
+// 2026-11-27
 import 'dart:async';
 import 'dart:ui' as ui;
 
@@ -21,17 +21,18 @@ class ThumbnailService {
   final List<void Function()> _queue = [];
   static const int _maxParallel = 2;
 
-  Future<ui.Image?> thumbnail(String clipId, String firstChunk, int w, int h, List<double> matrix) =>
+  Future<ui.Image?> thumbnail(String clipId, String firstChunk, int w, int h, List<double> matrix,
+          {String? kwiPath}) =>
       // Keyed by clip id too: the camera reuses folder names (c0000, …) after a
       // format or a new shoot, so the path alone would show an older picture.
-      _cache.putIfAbsent('$clipId|$firstChunk', () => _run(firstChunk, w, h, matrix));
+      _cache.putIfAbsent('$clipId|$firstChunk', () => _run(firstChunk, w, h, matrix, kwiPath));
 
-  Future<ui.Image?> _run(String chunk, int w, int h, List<double> matrix) {
+  Future<ui.Image?> _run(String chunk, int w, int h, List<double> matrix, String? kwiPath) {
     final c = Completer<ui.Image?>();
     void go() async {
       _running++;
       try {
-        c.complete(await toUiImage(await decodeThumbnail(chunk, w, h, matrix)));
+        c.complete(await toUiImage(await decodeThumbnail(chunk, w, h, matrix, kwiPath: kwiPath)));
       } catch (_) {
         c.complete(null); // unreadable clip: show a placeholder, never crash
       } finally {

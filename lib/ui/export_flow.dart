@@ -1,4 +1,4 @@
-// 2026-11-23
+// 2026-11-27
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -101,6 +101,7 @@ Future<void> runExportFlow(BuildContext context, List<ClipInfo> clips) async {
   }
 
   var allOk = true;
+  String? offloadNote;
   if (choice.camera) {
     final items = <OffloadItem>[];
     for (final p in pending) {
@@ -113,8 +114,16 @@ Future<void> runExportFlow(BuildContext context, List<ClipInfo> clips) async {
         ));
       }
     }
-    allOk = await showExportDialog(context, OffloadPlan(items), dest);
+    // With a video export to follow, a finished copy goes straight on to it
+    // (no "Offload complete" stop in between); the video dialog carries a
+    // line about the copy instead.
+    final plan = OffloadPlan(items);
+    allOk = await showExportDialog(context, plan, dest, autoClose: choice.video);
     if (!context.mounted) return;
+    if (allOk) {
+      offloadNote = 'Camera files: ${items.length} folder${items.length == 1 ? '' : 's'}, '
+          '${fmtBytes(plan.totalBytes)}';
+    }
   }
 
   if (choice.video && ffmpeg != null) {
@@ -124,6 +133,7 @@ Future<void> runExportFlow(BuildContext context, List<ClipInfo> clips) async {
       final last = idx.frameCount - 1;
       for (var i = 0; i < p.frames.length; i++) {
         final r = p.frames[i];
+        final d = choice.full ? 1 : 4;
         vitems.add(VideoItem(
           name: nameFor(p, i),
           width: p.clip.width,
@@ -131,12 +141,14 @@ Future<void> runExportFlow(BuildContext context, List<ClipInfo> clips) async {
           refs: [for (var g = r.start; g <= math.min(r.end + 1, last); g++) idx.frame(g)!],
           count: r.length,
           matrix: p.clip.colorMatrix,
+          black: p.clip.blackMap(p.clip.width ~/ d, p.clip.height ~/ d),
           full: choice.full,
         ));
       }
     }
     if (!context.mounted) return;
-    final ok = await showVideoDialog(context, VideoPlan(vitems, choice.fps), dest, ffmpeg);
+    final ok = await showVideoDialog(context, VideoPlan(vitems, choice.fps), dest, ffmpeg,
+        note: offloadNote);
     allOk = allOk && ok;
   }
   if (allOk) {

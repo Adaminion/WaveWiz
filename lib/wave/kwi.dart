@@ -1,7 +1,9 @@
-// 2026-11-19
+// 2026-11-27
 // Clip header (.kwi) parsing. Layout follows ClipHeader_s in docs/frame.h.
 import 'dart:io';
 import 'dart:typed_data';
+
+import 'dark_frame.dart';
 
 const String kWaveDelimiter = 'WAVE HELLO!\n';
 const int kHeaderSize = 512;
@@ -60,6 +62,18 @@ class ClipInfo {
   /// Stable identity across mounts: name, size and a hash of the clip header.
   /// (Clip names like c0040 repeat on different cards.)
   final String id;
+
+  final Map<int, BlackMap?> _blackMaps = {};
+
+  /// Black level for an [imgW] x [imgH] picture of this clip, from the dark
+  /// frames in its .kwi and the sensor temperature of its first frame. Null
+  /// if the clip has none (decoders then estimate it from the picture). Read
+  /// from disk on first use (about 130 kB) and kept.
+  BlackMap? blackMap(int imgW, int imgH) => _blackMaps.putIfAbsent(
+      imgW << 16 | imgH,
+      () => chunkPaths.isEmpty
+          ? null
+          : loadBlackMap(kwiPath, chunkPaths.first, width, height, imgW, imgH));
 
   /// Parses a ClipHeader_s (first 512 bytes of a .kwi). Returns null if invalid.
   static ({int w, int h, double fps, double shutter, double temp, List<double> matrix})?

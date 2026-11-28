@@ -1,4 +1,4 @@
-// 2026-11-19
+// 2026-11-27
 // Half-res (LL1) decoding: LL2 (raw) + LH2/HL2/HH2 (variable-length coded,
 // quantised) -> inverse 2/6 wavelet (vertical, then horizontal) -> LL1 colour
 // fields. LL1 is w/4 x h/4 per colour field (512x256 for a 2048x1024 clip).
@@ -8,6 +8,7 @@ import 'dart:io';
 import 'dart:isolate';
 import 'dart:typed_data';
 
+import 'dark_frame.dart';
 import 'kwi.dart';
 import 'kwv_index.dart';
 import 'll2.dart';
@@ -280,7 +281,7 @@ Int16List inverseStage(Int16List ll, Int16List lh, Int16List hl, Int16List hh,
 
 /// Colour preview for LL1 fields (R, (G1+G2)/2, B), see [rgbaFromDoubled].
 Ll2Image ll1ToRgba(Ll1Fields f,
-    {required List<double> matrix, List<double>? black}) {
+    {required List<double> matrix, BlackMap? black}) {
   final n = f.width * f.height;
   final px = Uint16List(n * 3);
   int cl(int v) => v < 0 ? 0 : (v > 2046 ? 2046 : v);
@@ -294,7 +295,7 @@ Ll2Image ll1ToRgba(Ll1Fields f,
 
 /// Decodes frame [cur] to a half-res RGBA image off the UI isolate.
 Future<Ll2Image> decodeFrameLl1(FrameRef cur, FrameRef? next, int w, int h,
-    {required List<double> matrix, List<double>? black}) {
+    {required List<double> matrix, BlackMap? black}) {
   return Isolate.run(() {
     final fs = readFrameStreams(cur, next);
     return ll1ToRgba(decodeLl1(fs, w, h), matrix: matrix, black: black);

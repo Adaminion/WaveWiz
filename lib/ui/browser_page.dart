@@ -1,4 +1,4 @@
-// 2026-11-24
+// 2026-11-27
 import 'dart:ui' as ui;
 
 import 'package:file_picker/file_picker.dart';
@@ -172,7 +172,7 @@ class _BrowserPageState extends State<BrowserPage> {
                 childAspectRatio: 1.25,
               ),
               itemCount: _clips.length,
-              itemBuilder: (_, i) => ClipCard(clip: _clips[i]),
+              itemBuilder: (_, i) => ClipCard(clip: _clips[i], clips: _clips),
             ),
     );
   }
@@ -182,8 +182,11 @@ class _BrowserPageState extends State<BrowserPage> {
 /// left, always readable whatever the card width) and the number of marked
 /// ranges (top right); name and shooting details underneath.
 class ClipCard extends StatelessWidget {
-  const ClipCard({super.key, required this.clip});
+  const ClipCard({super.key, required this.clip, this.clips = const []});
   final ClipInfo clip;
+
+  /// The folder's clips, handed to the clip page for previous / next clip.
+  final List<ClipInfo> clips;
 
   @override
   Widget build(BuildContext context) {
@@ -192,7 +195,7 @@ class ClipCard extends StatelessWidget {
       child: InkWell(
         onTap: () =>
             Navigator.of(context)
-                .push(MaterialPageRoute(builder: (_) => ClipPage(clip: clip))),
+                .push(MaterialPageRoute(builder: (_) => ClipPage(clip: clip, clips: clips))),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -209,6 +212,7 @@ class ClipCard extends StatelessWidget {
                         clip.width,
                         clip.height,
                         clip.colorMatrix,
+                        kwiPath: clip.kwiPath,
                       ),
                       builder: (_, s) {
                         if (s.connectionState != ConnectionState.done) {

@@ -1,4 +1,4 @@
-// 2026-11-23
+// 2026-11-27
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -12,7 +12,11 @@ import 'package:wavewiz/ui/export_flow.dart';
 import 'package:wavewiz/ui/folder_picker.dart';
 import 'package:wavewiz/wave/kwi.dart';
 import 'package:wavewiz/wave/kwv_index.dart';
+import 'package:wavewiz/wave/offload.dart';
 import 'package:wavewiz/wave/ranges.dart';
+
+// Real footage is optional: the tests that need it skip when it is absent.
+const sample = '/Users/adaminion/Movies/wave1113/c0042';
 
 ClipInfo _clip(String name, {int bytes = 32727664640}) => ClipInfo(
       name: name,
@@ -134,6 +138,123 @@ void main() {
     await tester.pumpWidget(MaterialApp(home: ClipCard(clip: _clip('c0009'))));
     expect(find.text('32.73 GB'), findsOneWidget);
   });
+
+  testWidgets('transport buttons: previous / next clip swap the page in place', (tester) async {
+    final clips = [_clip('c0001'), _clip('c0002'), _clip('c0003')];
+    await tester.pumpWidget(MaterialApp(home: ClipPage(clip: clips[1], clips: clips)));
+    IconButton btn(String key) => tester.widget<IconButton>(find.byKey(ValueKey(key)));
+    expect(find.widgetWithText(AppBar, 'c0002'), findsOneWidget);
+    // Nothing indexed (the files do not exist): playing and stepping are off.
+    for (final k in ['t-reverse', 't-back', 't-play', 't-pause', 't-stop', 't-forward']) {
+      expect(btn(k).onPressed, isNull, reason: k);
+    }
+    expect(btn('t-prev-clip').onPressed, isNotNull);
+    await tester.tap(find.byKey(const ValueKey('t-next-clip')));
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(AppBar, 'c0003'), findsOneWidget);
+    expect(btn('t-next-clip').onPressed, isNull); // last clip of the folder
+    await tester.tap(find.byKey(const ValueKey('t-prev-clip')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('t-prev-clip')));
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(AppBar, 'c0001'), findsOneWidget);
+    expect(btn('t-prev-clip').onPressed, isNull); // first clip of the folder
+    // Opened on its own (no folder list): both are off.
+    await tester.pumpWidget(MaterialApp(key: UniqueKey(), home: ClipPage(clip: clips[1])));
+    expect(find.widgetWithText(AppBar, 'c0002'), findsOneWidget);
+    expect(btn('t-prev-clip').onPressed, isNull);
+    expect(btn('t-next-clip').onPressed, isNull);
+  });
+
+  final have = Directory(sample).existsSync();
+
+  testWidgets('transport buttons: step, play, pause, stop', (tester) async {
+    tester.view.physicalSize = const Size(1200, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final clip = ClipInfo.findClips(sample).single;
+    await tester.pumpWidget(MaterialApp(home: ClipPage(clip: clip)));
+    await tester.runAsync(() async {
+      final idx = ClipIndex.forClip(clip);
+      while (idx.frameCount == 0 && idx.error == null) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+    });
+    await tester.pump();
+    Future<void> tap(String key) async {
+      await tester.tap(find.byKey(ValueKey(key)));
+      await tester.pump();
+    }
+
+    int frame() {
+      final t = tester.widget<Text>(find.textContaining(RegExp(r'^Frame \d+ / '))).data!;
+      return int.parse(RegExp(r'^Frame (\d+)').firstMatch(t)!.group(1)!);
+    }
+
+    expect(frame(), 1);
+    await tap('t-forward');
+    await tap('t-forward');
+    expect(frame(), 3);
+    await tap('t-back');
+    expect(frame(), 2);
+    await tap('t-play');
+    expect(find.textContaining('▶ 30 fps'), findsOneWidget);
+    for (var i = 0; i < 20; i++) {
+      await tester.pump(const Duration(milliseconds: 50)); // a second of playback
+    }
+    expect(frame(), greaterThan(10));
+    await tap('t-play'); // again: next speed
+    expect(find.textContaining('▶ 120 fps'), findsOneWidget);
+    await tap('t-pause');
+    expect(find.textContaining('fps  ·  '), findsNothing);
+    final paused = frame();
+    expect(paused, greaterThan(10));
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(frame(), paused); // pause keeps the position
+    await tap('t-reverse');
+    expect(find.textContaining('◀ 30 fps'), findsOneWidget);
+    await tap('t-stop');
+    expect(find.textContaining('fps  ·  '), findsNothing);
+    expect(frame(), 1); // stop returns to the first frame
+  }, skip: !have);
+
+  testWidgets('offload dialog closes itself only when asked to (a video export follows)', (tester) async {
+    final clip = ClipInfo.findClips(sample).single;
+    final idx = ClipIndex([clip.chunkPaths.first])..put(0, scanChunk(clip.chunkPaths.first, maxFrames: 8));
+    final dest = Directory.systemTemp.createTempSync('wavewiz_ui_test');
+    addTearDown(() => dest.deleteSync(recursive: true));
+    late BuildContext ctx;
+    await tester.pumpWidget(MaterialApp(home: Builder(builder: (c) {
+      ctx = c;
+      return const SizedBox();
+    })));
+    Future<bool> run(String name, bool autoClose) async {
+      final plan = OffloadPlan([
+        OffloadItem(name: name, kwiPath: clip.kwiPath, chunkLimit: 1 << 30, runs: idx.runs(0, 5)),
+      ]);
+      final result = showExportDialog(ctx, plan, dest.path, autoClose: autoClose);
+      await tester.pump();
+      expect(find.byType(AlertDialog), findsOneWidget);
+      await tester.runAsync(() async {
+        final kwi = File('${dest.path}/$name/$name.kwi');
+        for (var i = 0; i < 200 && !kwi.existsSync(); i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+      });
+      await tester.pumpAndSettle();
+      if (!autoClose) {
+        expect(find.text('Offload complete'), findsOneWidget);
+        await tester.tap(find.text('Close'));
+        await tester.pumpAndSettle();
+      }
+      expect(find.byType(AlertDialog), findsNothing);
+      return result;
+    }
+
+    expect(await run('stays-open', false), isTrue);
+    expect(await run('closes-itself', true), isTrue);
+  }, skip: !have);
 
   testWidgets('destination chooser asks the app panel on macOS', (tester) async {
     const channel = MethodChannel('wavewiz/folders');

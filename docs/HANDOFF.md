@@ -1,4 +1,4 @@
-<!-- 2026-11-19 -->
+<!-- 2026-11-27 -->
 # Wave Browser — project handoff
 
 ## Goal
@@ -31,7 +31,7 @@ Sample footage on the owner's Mac: `/Users/adaminion/Movies/wave1113` (clips c00
 ### .kwi (clip file)
 Starts with the 512 B `ClipHeader_s` (see frame.h): `"WAVE HELLO!\n"`, version, u16 w, u16 h, f32 fps, f32 shutterAngle, f32 colorTemp, gain, 5600K/3200K colour matrices, HDR kneepoints, CMV12000 sensor settings.
 Seen: 2048×1024 @ 1548 fps, 2048×512 @ 2955, 2048×640 @ 2408; shutter 360/270; 5600 K.
-After that: two big tables of int16 values (0x200–0xE205 and 0x10200–0x1E205), most likely dark-frame / fixed-pattern-noise calibration (dark rows/cols). Not decoded yet.
+After that: two 64 KiB `DarkFrame_s` tables (`hdmi_dark_frame.h`) at 0x200 and 0x10200, a cold and a warm dark frame: `row[3072]` then `col[4096]`, each entry four int16 (G1, R1, B1, G2), then u16 offsetBot, u16 offsetTop, s8 temp (°C). Decoded in `lib/wave/dark_frame.dart`, see "Black level and look" below.
 
 ### .kwv (frame chunks)
 A chunk is a run of frames. Each frame = 512 B `FrameHeader_s` + 16 codestream slices written back to back (cs0..cs15, each `csSize[i]` bytes). Next frame offset = off + 512 + sum(csSize). Frames are not split across chunks (to verify).
@@ -71,7 +71,7 @@ Codestream map (from hdmi.c): cs0 = LL2, cs1 = LH2, cs2 = HL2, cs3 = HH2. cs4..c
   - Start margin: 1184 values in 2K, 2144 in 4K (the tail of the previous frame; decode through them). Found by maximising sharpness of the reconstruction; row offsets one row away give visible stripes. Same for all heights.
   - Reconstruction: the same inverse 2/6 stage as stage 2, applied to LL1 (from stage 2) + LH1/HL1/HH1, giving each colour field at w/2 x h/2. The four fields interleave into the raw Bayer mosaic; cell layout B G2 / G1 R (chosen by minimising colour fringes; weak evidence, a vertical or horizontal flip would only shift fringes by one pixel). Bilinear demosaic to w x h, then the same colour pipeline as LL1.
   - Speed in Dart (8 cores): about 40 frames/s for 2K clips, 7 frames/s for 4K clips (export).
-- Colour (working, `rgbaFromDoubled` in `lib/wave/ll2.dart`): black level per colour from the first frame (0.1% level, no dark frame yet), then the clip's own 3x3 matrix from the .kwi header (m5600K at 0x24, m3200K at 0x48, 9 floats each: RtoR, GtoR, BtoR, RtoG, ... blended by colorTemp as in `hdmi_lut1d.c`), exposure x0.85, then the camera's G18M3 display curve (gamma 1.8 with linear toe). Checked against a Wave Player export of the same frames (mean abs error about 10/255, matching mean colours). The dark frame is still not applied, so deep shadows can drift slightly red.
+- Colour (working, `rgbaFromDoubled` in `lib/wave/ll2.dart`): black level from the clip's dark frames, then the clip's own 3x3 matrix from the .kwi header (m5600K at 0x24, m3200K at 0x48, 9 floats each: RtoR, GtoR, BtoR, RtoG, ... blended by colorTemp as in `hdmi_lut1d.c`), exposure x0.85, then the camera's G18M3 display curve (gamma 1.8 with linear toe) with a black floor, a highlight shoulder and white for clipped green. See "Black level and look" below.
 
 ## Suggested app architecture
 - Flutter UI. Native decoding (Rust or C via FFI, or Dart isolates for the LL2 preview since it's just bit unpacking). GPU shader later for full-res playback.
@@ -126,3 +126,60 @@ slow down between clips (different resolutions), so treat it as rough.
 (`c0000`, …), so reopening the card after a new shoot showed the old pictures. The key now
 includes the clip id (name, size, chunk count, header hash). The clip list itself was
 always rescanned on open.
+
+## Transport buttons, no stop after offload, black level and look (0.1.5+22)
+- **Transport row** under the timeline (`_transport` in `clip_page.dart`): previous clip, play
+  backwards, step back, play, pause, stop (pause + first frame), step forward, next clip. Same
+  actions as the keys; the row sits in an `ExcludeFocus`, so a click never takes keyboard focus.
+  `ClipPage` gets the folder's clip list (`clips`) from `ClipCard`; previous / next swap the page
+  with `pushReplacement` and no animation, so Back still returns to the folder.
+- **Offload followed by video export**: `showExportDialog(..., autoClose: true)` closes itself
+  when the copy succeeds and the video dialog opens at once, with a "✓ Camera files: N folders,
+  size" line. A failed or cancelled copy still waits for Close. Offload alone is unchanged.
+
+### Black level and look
+Reported: lifted purple blacks next to Wave Player (background about 60/26/40 of 255 instead
+of 11/11/11), brighter towards the right of the frame.
+- Cause: the black level was the 0.1% level of the first frame, one number per colour. True
+  black is far above that (raw about 110 of 1023 where the estimate said 50 to 70) and it is not
+  flat: the sensor has a column pattern (about 70 on the left, 120 on the right in 2K) and a
+  smaller row pattern.
+- Fix (`lib/wave/dark_frame.dart`): `DarkPair.parse` reads the two dark frames from the .kwi;
+  `blackMap` blends them by the sensor temperature of the clip's first frame (frame header
+  0xE2, tempCMV; `w = (T - cold) / (warm - cold)`, T limited to 0..70 as in
+  `hdmiDarkFrameCreate`) and gives a level per picture row and column. The tables cover the
+  4096 x 3072 sensor: columns map across the full width (2 table columns per pixel in 2K),
+  rows are centred (`yStart = (3072 - h * 4096 / w) / 2`). After row + column are subtracted,
+  black is a flat pedestal of 64 (`kBlackPedestal`; measured 60 to 66 on eight 2K clips at
+  two gain settings and sensor temperatures of 28 to 43 °C, standard deviation 1 to 2 where
+  the raw picture had 6 to 8). **4K is implemented from the firmware source but not checked:
+  no 4K footage was on disk.**
+- `ClipInfo.blackMap(imgW, imgH)` loads and keeps the map per picture size; the clip page,
+  the paused full-res view and video export pass it to the decoders, thumbnails load it in
+  their worker (`decodeThumbnail(kwiPath:)`). Without dark frames the old estimate is used
+  (`estimateBlack`).
+- Look, fitted pixel by pixel to Wave Player "Wave COLOR 1" exports of the same clips
+  (`~/FOOTAGE/2026-11-27`, clips c0000-01 and c0010-01): mid-tones already matched with
+  exposure 0.85 and G18M3. Added to the curve (`_displayCurve`, constants in `ll2.dart`):
+  a soft black floor of 11/255 that fades out by 0.051 exposed linear, an exponential
+  shoulder above 0.75 of the output range, and a push to white as raw green nears clipping
+  (1700..2020 doubled units). Without the last one blown highlights are pink: the matrix row
+  for green sums to 0.92, so a fully clipped pixel has red and blue at 1 and green below.
+- Result against the native export, full resolution: mean absolute error 27.9 -> 2.7 of 255
+  (c0000-01) and 31.9 -> 3.2 (c0010-01); background 12/12/12 against 13/12/13. Left over: blue
+  in dim warm areas is about 6 lower than native. Colour stage time is unchanged (21 ms per
+  2K frame).
+- Wave Player crops 8 rows (4 top, 4 bottom) and numbers frames per sensor frame, see next.
+
+## Known gap: several sensor frames per record (found 2026-11-27, not fixed)
+At reduced heights one 512 B "frame" record holds more than one sensor frame, back to back
+in every codestream: in 2K mode `floor(1536 / h)` of them (1 at 1024, 2 at 640 and 576, 3 at
+512, 6 at 256). Seen two ways: `csSize[0]` is that many times the LL2 size (`5 * (w/8) *
+(h/8)` bytes), and `tFrameRead_us` advances by that many frame times per record. Sub-frame k
+of LL2 starts `k * 40 * (w/8) * (h/8)` bits after the first (checked: a complete, different
+picture). The app only decodes the first sub-frame of each record, so at those heights the
+preview, the frame count, the "real time" figures and the H.264 export show every 2nd, 3rd or
+6th frame (Wave Player exports 2x / 6x as many frames from the same folders). Camera-file
+offload is not affected: it copies whole records. A fix has to index frames as (record,
+sub-frame), decode sub-frames in all 16 streams, and convert saved marks, which are in records.
+

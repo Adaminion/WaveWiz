@@ -1,4 +1,4 @@
-// 2026-11-23
+// 2026-11-27
 // LL2 (1/8-scale) preview decoding. LL2 is raw packed 10-bit data, LSB-first,
 // 4 colour fields per pixel. See docs/HANDOFF.md and the pixel mapping in
 // WAVE-Vivado hdmi_dark_frame.c (bitOffsetInLL2).
@@ -7,6 +7,7 @@ import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'dark_frame.dart';
 import 'kwv_index.dart';
 
 class Ll2Image {
@@ -15,8 +16,8 @@ class Ll2Image {
   final int width;
   final int height;
 
-  /// Black level used per colour (R, G, B), in doubled 10-bit units (0..2046).
-  final List<double> black;
+  /// Black level that was subtracted (doubled 10-bit units, 0..2046).
+  final BlackMap black;
 }
 
 /// Pixel offset (in 10-bit units) within an LL2 row for pixel [x], colour [c].
@@ -43,7 +44,7 @@ int ll2BytesNeeded(int w, int h, int fifo0, int flag0) {
 /// Decodes LL2 from [buf] (stream bytes starting at the frame's cs0 slice).
 /// [matrix] is the clip's colour matrix; [black] see [rgbaFromDoubled].
 Ll2Image decodeLl2(Uint8List buf, int w, int h, int fifo0, int flag0,
-    {required List<double> matrix, List<double>? black}) {
+    {required List<double> matrix, BlackMap? black}) {
   final wl = w >> 3, hl = h >> 3;
   final n = wl * hl;
   final start = fifo0 + flag0 * 64 + 10 * ll2PxDiscard(wl);
@@ -78,62 +79,119 @@ Ll2Image decodeLl2(Uint8List buf, int w, int h, int fifo0, int flag0,
 /// Exposure applied before the display curve (matched against Wave Player).
 const double kLookExposure = 0.85;
 
-/// Display curve of the camera's own HDMI preview (G18M3, hdmi_lut1d.c):
-/// gamma 1.8 with a short linear toe. Index = linear 0..1 in 8192 steps.
-final Uint8List _displayCurve = () {
-  final t = Uint8List(8192);
+/// The look, matched against Wave Player's "Wave COLOR 1" export of the same
+/// frames (full resolution, pixel by pixel; see docs/HANDOFF.md):
+/// - black is not 0 but a soft floor of [kBlackFloor], fading out by
+///   [kFloorEnd] (exposed linear);
+/// - above [kShoulderStart] of the output range the curve rolls off instead
+///   of clipping, so bright colours keep their gradation;
+/// - where the sensor's green is close to clipping the pixel goes to white
+///   ([kWhiteStart]..[kWhiteEnd], doubled raw units): the true colour of a
+///   blown highlight is unknown, and without this it comes out pink (the
+///   matrix leaves green short of full scale).
+const double kBlackFloor = 11; // of 255
+const double kFloorEnd = 0.051;
+const double kShoulderStart = 0.75;
+const double kWhiteStart = 1700;
+const double kWhiteEnd = 2020;
+
+/// Exposed linear value at the last entry of [_displayCurve].
+const double kCurveTop = 2.5;
+
+/// Display curve: the camera's own HDMI preview curve (G18M3, hdmi_lut1d.c:
+/// gamma 1.8 with a short linear toe) with the floor and shoulder above.
+/// Index = exposed linear 0..[kCurveTop] in 8192 steps; values 0..255.
+final Float32List _displayCurve = () {
+  final t = Float32List(8192);
   for (var i = 0; i < t.length; i++) {
-    final x = i / (t.length - 1);
-    final y = x < 0.025746 ? 3.0 * x : 1.061793 * math.pow(x, 1 / 1.8) - 0.061793;
-    t[i] = (y.clamp(0.0, 1.0) * 255).round();
+    final x = kCurveTop * i / (t.length - 1);
+    var y = x < 0.025746 ? 3.0 * x : 1.061793 * math.pow(x, 1 / 1.8) - 0.061793;
+    if (y > kShoulderStart) {
+      const room = 1 - kShoulderStart;
+      y = kShoulderStart + room * (1 - math.exp(-(y - kShoulderStart) / room));
+    }
+    final s = x >= kFloorEnd ? 1.0 : x / kFloorEnd;
+    t[i] = (y * 255 + kBlackFloor * (1 - s) * (1 - s)).clamp(0.0, 255.0).toDouble();
   }
   return t;
 }();
 
+/// Full scale of the doubled domain: the camera normalises a 10-bit sample
+/// by 1024 (hdmi_lut1d.c).
+const double kFullScale = 2048;
+
+/// A flat black level guessed from the picture itself (the 0.1% level of each
+/// colour). Only for clips without dark frames: it sits below true black and
+/// cannot follow the sensor's column pattern.
+List<double> estimateBlack(Uint16List px, int n) {
+  final bl = List<double>.filled(3, 0);
+  final target = (n * 0.001).ceil();
+  for (var c = 0; c < 3; c++) {
+    final hist = Uint32List(2047);
+    for (var i = 0; i < n; i++) {
+      hist[px[i * 3 + c]]++;
+    }
+    var acc = 0, p = 0;
+    for (; p < 2046; p++) {
+      acc += hist[p];
+      if (acc >= target) break;
+    }
+    bl[c] = p.toDouble();
+  }
+  return bl;
+}
+
 /// Colour preview from [px] (r*2, g1+g2, b*2 per pixel, 0..2046): subtract the
 /// black level, apply the clip's 3x3 colour matrix (from the .kwi header, as
-/// the camera does), then the display curve. [black] is derived from the
-/// image (0.1% level of each colour) when null; pass the first frame's value
-/// to keep a whole clip consistent.
+/// the camera does), then the display curve. [black] is the clip's dark-frame
+/// map for this picture size (`ClipInfo.blackMap`); when null (or of another
+/// size) a flat level is estimated from the picture, see [estimateBlack].
 Ll2Image rgbaFromDoubled(Uint16List px, int wl, int hl,
-    {required List<double> matrix, List<double>? black}) {
+    {required List<double> matrix, BlackMap? black}) {
   final n = wl * hl;
-  var bl = black;
-  if (bl == null) {
-    bl = List<double>.filled(3, 0);
-    final target = (n * 0.001).ceil();
-    for (var c = 0; c < 3; c++) {
-      final hist = Uint32List(2047);
-      for (var i = 0; i < n; i++) {
-        hist[px[i * 3 + c]]++;
-      }
-      var acc = 0, p = 0;
-      for (; p < 2046; p++) {
-        acc += hist[p];
-        if (acc >= target) break;
-      }
-      bl[c] = p.toDouble();
-    }
+  var bm = black;
+  if (bm == null || bm.width != wl || bm.height != hl) {
+    bm = BlackMap.flat(estimateBlack(px, n), wl, hl);
   }
   // Fold normalisation and exposure into the matrix.
-  final s = [for (var c = 0; c < 3; c++) kLookExposure / (2046 - bl[c])];
-  final m = [for (var i = 0; i < 9; i++) matrix[i] * s[i % 3]];
+  const s = kLookExposure / kFullScale;
+  final m = [for (var i = 0; i < 9; i++) matrix[i] * s];
   final rgba = Uint8List(n * 4);
   const top = 8191;
-  for (var i = 0; i < n; i++) {
-    var r = px[i * 3] - bl[0], g = px[i * 3 + 1] - bl[1], b = px[i * 3 + 2] - bl[2];
-    if (r < 0) r = 0;
-    if (g < 0) g = 0;
-    if (b < 0) b = 0;
-    final ro = (m[0] * r + m[1] * g + m[2] * b) * top;
-    final go = (m[3] * r + m[4] * g + m[5] * b) * top;
-    final bo = (m[6] * r + m[7] * g + m[8] * b) * top;
-    rgba[i * 4] = _displayCurve[ro < 0 ? 0 : (ro > top ? top : ro.toInt())];
-    rgba[i * 4 + 1] = _displayCurve[go < 0 ? 0 : (go > top ? top : go.toInt())];
-    rgba[i * 4 + 2] = _displayCurve[bo < 0 ? 0 : (bo > top ? top : bo.toInt())];
-    rgba[i * 4 + 3] = 255;
+  const toIndex = top / kCurveTop;
+  final curve = _displayCurve;
+  final cr = bm.cols[0], cg = bm.cols[1], cb = bm.cols[2];
+  var i = 0;
+  for (var y = 0; y < hl; y++) {
+    final rr = bm.rows[0][y], rg = bm.rows[1][y], rb = bm.rows[2][y];
+    for (var x = 0; x < wl; x++, i++) {
+      final rawG = px[i * 3 + 1];
+      var r = px[i * 3] - rr - cr[x], g = rawG - rg - cg[x], b = px[i * 3 + 2] - rb - cb[x];
+      if (r < 0) r = 0;
+      if (g < 0) g = 0;
+      if (b < 0) b = 0;
+      final ri = (m[0] * r + m[1] * g + m[2] * b) * toIndex;
+      final gi = (m[3] * r + m[4] * g + m[5] * b) * toIndex;
+      final bi = (m[6] * r + m[7] * g + m[8] * b) * toIndex;
+      var ro = curve[ri < 0 ? 0 : (ri > top ? top : ri.toInt())];
+      var go = curve[gi < 0 ? 0 : (gi > top ? top : gi.toInt())];
+      var bo = curve[bi < 0 ? 0 : (bi > top ? top : bi.toInt())];
+      if (rawG > kWhiteStart) {
+        // Green close to clipping: towards white (smoothstep).
+        var t = (rawG - kWhiteStart) / (kWhiteEnd - kWhiteStart);
+        if (t > 1) t = 1;
+        t = t * t * (3 - 2 * t);
+        ro += t * (255 - ro);
+        go += t * (255 - go);
+        bo += t * (255 - bo);
+      }
+      rgba[i * 4] = (ro + 0.5).toInt();
+      rgba[i * 4 + 1] = (go + 0.5).toInt();
+      rgba[i * 4 + 2] = (bo + 0.5).toInt();
+      rgba[i * 4 + 3] = 255;
+    }
   }
-  return Ll2Image(rgba, wl, hl, bl);
+  return Ll2Image(rgba, wl, hl, bm);
 }
 
 /// Reads the stream bytes for frame [cur] (continuing into [next] if the frame's
@@ -163,7 +221,7 @@ Uint8List readLl2Stream(FrameRef cur, FrameRef? next, int w, int h) {
 
 /// Decodes one frame's LL2 preview off the UI isolate.
 Future<Ll2Image> decodeFrameLl2(FrameRef cur, FrameRef? next, int w, int h,
-    {required List<double> matrix, List<double>? black}) {
+    {required List<double> matrix, BlackMap? black}) {
   return Isolate.run(() {
     final buf = readLl2Stream(cur, next, w, h);
     return decodeLl2(buf, w, h, cur.fifo0, cur.flag0,
@@ -171,8 +229,10 @@ Future<Ll2Image> decodeFrameLl2(FrameRef cur, FrameRef? next, int w, int h,
   });
 }
 
-/// Thumbnail for a clip: a frame near the start of the first chunk.
-Future<Ll2Image> decodeThumbnail(String firstChunk, int w, int h, List<double> matrix) {
+/// Thumbnail for a clip: a frame near the start of the first chunk. The black
+/// level comes from the dark frames in [kwiPath] (read in the worker).
+Future<Ll2Image> decodeThumbnail(String firstChunk, int w, int h, List<double> matrix,
+    {String? kwiPath}) {
   return Isolate.run(() {
     final idx = scanChunk(firstChunk, maxFrames: 12);
     if (idx.length == 0) throw const FormatException('no frames');
@@ -185,6 +245,7 @@ Future<Ll2Image> decodeThumbnail(String firstChunk, int w, int h, List<double> m
     final cur = ref(k);
     final next = k + 1 < idx.length ? ref(k + 1) : null;
     final buf = readLl2Stream(cur, next, w, h);
-    return decodeLl2(buf, w, h, cur.fifo0, cur.flag0, matrix: matrix);
+    final black = kwiPath == null ? null : loadBlackMap(kwiPath, firstChunk, w, h, w >> 3, h >> 3);
+    return decodeLl2(buf, w, h, cur.fifo0, cur.flag0, matrix: matrix, black: black);
   });
 }

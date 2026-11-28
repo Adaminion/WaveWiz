@@ -1,4 +1,4 @@
-// 2026-11-23
+// 2026-11-27
 import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 
+import '../wave/dark_frame.dart';
 import '../wave/full.dart';
 import '../wave/kwi.dart';
 import '../wave/kwv_index.dart';
@@ -30,9 +31,11 @@ import 'timeline.dart';
 
 /// Opens a clip: indexes frames in the background, scrubs LL2 previews, and
 /// lets you mark any number of In/Out ranges to export. Nothing auto-plays.
+/// [clips] is the folder the clip was opened from (for previous / next clip).
 class ClipPage extends StatefulWidget {
-  const ClipPage({super.key, required this.clip});
+  const ClipPage({super.key, required this.clip, this.clips = const []});
   final ClipInfo clip;
+  final List<ClipInfo> clips;
   @override
   State<ClipPage> createState() => _ClipPageState();
 }
@@ -53,7 +56,9 @@ class _ClipPageState extends State<ClipPage> with SingleTickerProviderStateMixin
   int _frame = 0;
   int? _pending; // latest requested frame while a decode is in flight
   bool _busy = false;
-  List<double>? _black; // fixed black level for the whole session (no flicker while scrubbing)
+  // One black level for the whole session (no flicker while scrubbing): the
+  // clip's dark frames, or without them an estimate from the first frame shown.
+  late BlackMap? _black = widget.clip.blackMap(widget.clip.width >> 3, widget.clip.height >> 3);
   // Full-resolution view of the paused frame: decoded once the playhead has
   // rested for a moment, shown only while it is still the current frame.
   static const Duration _fullDelay = Duration(milliseconds: 250);
@@ -61,7 +66,7 @@ class _ClipPageState extends State<ClipPage> with SingleTickerProviderStateMixin
   ui.Image? _full;
   int _fullFrame = -1;
   bool _fullBusy = false;
-  List<double>? _blackFull;
+  late BlackMap? _blackFull = widget.clip.blackMap(widget.clip.width, widget.clip.height);
   String? _error;
   final FocusNode _focus = FocusNode();
 
@@ -249,18 +254,50 @@ class _ClipPageState extends State<ClipPage> with SingleTickerProviderStateMixin
     return '${_dir > 0 ? '▶' : '◀'} ${r.round()} fps  ·  ${(r / widget.clip.fps).toStringAsFixed(2)}× real time';
   }
 
+  /// Frames per step: 1, or 10 with Shift, or 1000 with ⌘/Ctrl held.
+  int get _stepSize {
+    final kb = HardwareKeyboard.instance;
+    return kb.isShiftPressed ? 10 : (kb.isMetaPressed || kb.isControlPressed) ? 1000 : 1;
+  }
+
+  void _step(int dir) {
+    _stop();
+    _show(_frame + dir * _stepSize);
+  }
+
+  /// Stop = pause and go back to the first frame.
+  void _stopAndRewind() {
+    _stop();
+    _show(0);
+  }
+
+  /// The clip [by] places away in the folder (-1 previous, +1 next), or null.
+  ClipInfo? _neighbour(int by) {
+    final i = widget.clips.indexWhere((c) => c.id == widget.clip.id);
+    final j = i + by;
+    return i < 0 || j < 0 || j >= widget.clips.length ? null : widget.clips[j];
+  }
+
+  void _openNeighbour(int by) {
+    final c = _neighbour(by);
+    if (c == null) return;
+    _stop();
+    // Swapped in place, without a page animation: Back still returns to the folder.
+    Navigator.of(context).pushReplacement(PageRouteBuilder<void>(
+      pageBuilder: (_, _, _) => ClipPage(clip: c, clips: widget.clips),
+      transitionDuration: Duration.zero,
+      reverseTransitionDuration: Duration.zero,
+    ));
+  }
+
   KeyEventResult _onKey(FocusNode _, KeyEvent e) {
     if (e is! KeyDownEvent && e is! KeyRepeatEvent) return KeyEventResult.ignored;
-    final kb = HardwareKeyboard.instance;
-    final step = kb.isShiftPressed ? 10 : (kb.isMetaPressed || kb.isControlPressed) ? 1000 : 1;
     final k = e.logicalKey;
     final down = e is KeyDownEvent;
     if (k == LogicalKeyboardKey.arrowRight) {
-      _stop();
-      _show(_frame + step);
+      _step(1);
     } else if (k == LogicalKeyboardKey.arrowLeft) {
-      _stop();
-      _show(_frame - step);
+      _step(-1);
     } else if (k == LogicalKeyboardKey.pageDown) {
       _show(_frame + 100);
     } else if (k == LogicalKeyboardKey.pageUp) {
@@ -305,6 +342,53 @@ class _ClipPageState extends State<ClipPage> with SingleTickerProviderStateMixin
   }
 
   // --- UI ------------------------------------------------------------------
+
+  /// Transport buttons, same actions as the keys. They never take keyboard
+  /// focus, so the keys keep working after a click.
+  Widget _transport(int n) {
+    final cs = Theme.of(context).colorScheme;
+    final prev = _neighbour(-1), next = _neighbour(1);
+    Widget b(String tip, IconData icon, VoidCallback? onPressed,
+        {bool active = false, bool flip = false, Key? key}) {
+      final ic = Icon(icon, size: 26);
+      return IconButton(
+        key: key,
+        tooltip: tip,
+        onPressed: onPressed,
+        style: active
+            ? IconButton.styleFrom(backgroundColor: cs.primaryContainer, foregroundColor: cs.onPrimaryContainer)
+            : null,
+        icon: flip ? Transform.flip(flipX: true, child: ic) : ic,
+      );
+    }
+
+    final has = n > 0;
+    return ExcludeFocus(
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          b(prev == null ? 'No previous clip' : 'Previous clip (${prev.name})', Icons.skip_previous,
+              prev == null ? null : () => _openNeighbour(-1), key: const ValueKey('t-prev-clip')),
+          const SizedBox(width: 12),
+          b('Play backwards (J). Again: faster', Icons.play_arrow, has ? () => _play(-1) : null,
+              active: _dir < 0, flip: true, key: const ValueKey('t-reverse')),
+          b('Step back (←). Shift 10, ⌘/Ctrl 1000', Icons.chevron_left, has ? () => _step(-1) : null,
+              key: const ValueKey('t-back')),
+          b('Play (L or Space). Again: faster', Icons.play_arrow, has ? () => _play(1) : null,
+              active: _dir > 0, key: const ValueKey('t-play')),
+          b('Pause (K or Space)', Icons.pause, has && _dir != 0 ? _stop : null,
+              key: const ValueKey('t-pause')),
+          b('Stop: pause and return to the first frame', Icons.stop, has ? _stopAndRewind : null,
+              key: const ValueKey('t-stop')),
+          b('Step forward (→). Shift 10, ⌘/Ctrl 1000', Icons.chevron_right, has ? () => _step(1) : null,
+              key: const ValueKey('t-forward')),
+          const SizedBox(width: 12),
+          b(next == null ? 'No next clip' : 'Next clip (${next.name})', Icons.skip_next,
+              next == null ? null : () => _openNeighbour(1), key: const ValueKey('t-next-clip')),
+        ],
+      ),
+    );
+  }
 
   String _t(int frames) => '${(frames / (widget.clip.fps > 0 ? widget.clip.fps : 1)).toStringAsFixed(3)} s';
 
@@ -375,7 +459,7 @@ class _ClipPageState extends State<ClipPage> with SingleTickerProviderStateMixin
                     onSeek: _show,
                     onRangeChanged: _marks.setRange,
                   ),
-                  const SizedBox(height: 4),
+                  Center(child: FittedBox(fit: BoxFit.scaleDown, child: _transport(n))),
                   Wrap(
                     spacing: 16,
                     runSpacing: 4,

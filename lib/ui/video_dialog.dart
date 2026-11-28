@@ -1,4 +1,4 @@
-// 2026-11-23
+// 2026-11-27
 import 'dart:async';
 import 'dart:io';
 
@@ -9,21 +9,23 @@ import 'export_dialog.dart' show fmtElapsedEta;
 
 /// Shows video export progress. Closes itself never; the user dismisses it
 /// with Cancel (while running) or Close (when done). Returns true if
-/// everything was written without error.
+/// everything was written without error. [note] is a line about an earlier
+/// step that finished without stopping (the camera-file copy).
 Future<bool> showVideoDialog(
-    BuildContext context, VideoPlan plan, String dest, String ffmpeg) async {
+    BuildContext context, VideoPlan plan, String dest, String ffmpeg, {String? note}) async {
   return (await showDialog<bool>(
     context: context,
     barrierDismissible: false,
-    builder: (_) => _VideoDialog(plan: plan, dest: dest, ffmpeg: ffmpeg),
+    builder: (_) => _VideoDialog(plan: plan, dest: dest, ffmpeg: ffmpeg, note: note),
   )) ?? false;
 }
 
 class _VideoDialog extends StatefulWidget {
-  const _VideoDialog({required this.plan, required this.dest, required this.ffmpeg});
+  const _VideoDialog({required this.plan, required this.dest, required this.ffmpeg, this.note});
   final VideoPlan plan;
   final String dest;
   final String ffmpeg;
+  final String? note;
   @override
   State<_VideoDialog> createState() => _VideoDialogState();
 }
@@ -79,6 +81,7 @@ class _VideoDialogState extends State<_VideoDialog> {
                 '${rate > 0 ? '  ·  ${rate.toStringAsFixed(0)} frames/s' : ''}'),
             Text(fmtElapsedEta(secs, frac, !_job.finished)),
             const SizedBox(height: 8),
+            if (widget.note != null) Text('✓ ${widget.note}', style: Theme.of(context).textTheme.bodySmall),
             for (final o in _job.outputs) Text('✓ $o', style: Theme.of(context).textTheme.bodySmall),
             if (_job.error != null)
               Text(_job.error!, style: const TextStyle(color: Colors.redAccent)),

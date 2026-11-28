@@ -1,4 +1,4 @@
-// 2026-11-23
+// 2026-11-27
 import 'dart:async';
 import 'dart:io';
 
@@ -6,15 +6,17 @@ import 'package:flutter/material.dart';
 
 import '../wave/offload.dart';
 
-/// Shows copy progress for [plan] into [dest]. Closes itself never; the user
-/// dismisses it with Cancel (while running) or Close (when done). Returns
-/// true if everything was written without error.
+/// Shows copy progress for [plan] into [dest]. The user dismisses it with
+/// Cancel (while running) or Close (when done). With [autoClose] it closes
+/// itself as soon as everything is written (another step follows, so there is
+/// nothing to stop for); a failed or cancelled copy still waits for Close.
+/// Returns true if everything was written without error.
 Future<bool> showExportDialog(
-    BuildContext context, OffloadPlan plan, String dest) async {
+    BuildContext context, OffloadPlan plan, String dest, {bool autoClose = false}) async {
   return (await showDialog<bool>(
     context: context,
     barrierDismissible: false,
-    builder: (_) => _ExportDialog(plan: plan, dest: dest),
+    builder: (_) => _ExportDialog(plan: plan, dest: dest, autoClose: autoClose),
   )) ?? false;
 }
 
@@ -39,9 +41,10 @@ String fmtBytes(num b) => b >= 1e9
     : '${(b / 1e6).toStringAsFixed(1)} MB';
 
 class _ExportDialog extends StatefulWidget {
-  const _ExportDialog({required this.plan, required this.dest});
+  const _ExportDialog({required this.plan, required this.dest, required this.autoClose});
   final OffloadPlan plan;
   final String dest;
+  final bool autoClose;
   @override
   State<_ExportDialog> createState() => _ExportDialogState();
 }
@@ -50,12 +53,19 @@ class _ExportDialogState extends State<_ExportDialog> {
   late final OffloadJob _job;
   final Stopwatch _clock = Stopwatch()..start();
   late final Timer _tick;
+  bool _closed = false; // popped itself (autoClose)
 
   @override
   void initState() {
     super.initState();
     _job = OffloadJob.start(widget.plan, widget.dest, () {
-      if (mounted) setState(() {});
+      if (!mounted) return;
+      if (widget.autoClose && !_closed && _job.finished && _job.error == null && !_job.cancelled) {
+        _closed = true;
+        Navigator.of(context).pop(true);
+        return;
+      }
+      setState(() {});
     });
     _tick = Timer.periodic(const Duration(seconds: 1), (_) {
       if (_job.finished) _clock.stop();

@@ -1,4 +1,4 @@
-// 2026-11-19
+// 2026-11-27
 // H.264 export of marked ranges: half-res (LL1, a quarter of the sensor
 // width) or full-res decode in worker isolates, frames piped to ffmpeg. One
 // .mp4 per range; each camera frame becomes one video frame at the chosen
@@ -10,6 +10,7 @@ import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'dark_frame.dart';
 import 'full.dart';
 import 'kwv_index.dart';
 import 'll1.dart';
@@ -43,6 +44,7 @@ class VideoItem {
     required this.refs,
     required this.count,
     required this.matrix,
+    this.black,
     this.full = false,
   });
   final String name; // output file name without extension
@@ -51,6 +53,7 @@ class VideoItem {
   final List<FrameRef> refs;
   final int count;
   final List<double> matrix; // clip colour matrix (3x3, row-major)
+  final BlackMap? black; // dark-frame black level for the video size; null = estimate
   final bool full; // decode every codestream: full sensor resolution
 
   int get videoWidth => full ? width : width ~/ 4;
@@ -102,9 +105,9 @@ class VideoJob {
       if (out.existsSync()) {
         throw FileSystemException('File already exists', out.path);
       }
-      // The black level comes from the first frame so the whole range keeps
-      // one look.
-      final first = await Isolate.run(() => _decodeBatch(item, 0, 1, null));
+      // One black level for the whole range: the clip's dark frames, or
+      // (without them) an estimate from the first frame.
+      final first = await Isolate.run(() => _decodeBatch(item, 0, 1, item.black));
       final black = first.black;
 
       final proc = await Process.start(ffmpeg, [
@@ -180,12 +183,12 @@ class VideoJob {
 class _Batch {
   _Batch(this.frames, this.black);
   final List<Uint8List> frames;
-  final List<double> black;
+  final BlackMap? black;
 }
 
-_Batch _decodeBatch(VideoItem item, int start, int count, List<double>? black) {
+_Batch _decodeBatch(VideoItem item, int start, int count, BlackMap? black) {
   final out = <Uint8List>[];
-  var bl = black ?? const <double>[0, 0, 0];
+  var bl = black;
   for (var k = start; k < start + count; k++) {
     final cur = item.refs[k];
     final next = k + 1 < item.refs.length ? item.refs[k + 1] : null;
@@ -202,7 +205,7 @@ _Batch _decodeBatch(VideoItem item, int start, int count, List<double>? black) {
             matrix: item.matrix,
             black: black,
           );
-    if (black == null) bl = im.black;
+    bl ??= im.black;
     out.add(im.rgba);
   }
   return _Batch(out, bl);
