@@ -1,4 +1,4 @@
-// 2026-11-27
+// 2026-11-28
 // Clip header (.kwi) parsing. Layout follows ClipHeader_s in docs/frame.h.
 import 'dart:io';
 import 'dart:typed_data';
@@ -14,6 +14,28 @@ String _fnv(Uint8List b) {
     h = (h ^ x) * 0x100000001b3;
   }
   return h.toUnsigned(64).toRadixString(16);
+}
+
+/// Sensor frames held by one record of a .kwv chunk (a 512 B header and its
+/// codestreams). The camera fills a record with as many frames as fit the
+/// height its mode can read: one at full height, more at reduced heights
+/// (seen: 2 at 2048x640 and x576, 3 at x512, 6 at x256, 4 at 4096x704). They
+/// sit back to back in every codestream. Codestream 0 (LL2) is raw, so its
+/// size [size0] in bytes tells how many there are.
+int framesPerRecord(int w, int h, int size0) {
+  final one = 5 * (w >> 3) * (h >> 3); // LL2 bytes of one frame
+  if (one <= 0) return 1;
+  final n = size0 ~/ one;
+  return n < 1 ? 1 : n;
+}
+
+/// [framesPerRecord] from a 512 B frame header [b] (which carries the frame
+/// size itself), or 1 if it is not one.
+int framesPerRecordOf(Uint8List b) {
+  if (b.length < 0x84 || !hasDelimiter(b)) return 1;
+  final d = ByteData.sublistView(b);
+  return framesPerRecord(d.getUint16(0x28, Endian.little), d.getUint16(0x2A, Endian.little),
+      d.getUint32(0x80, Endian.little));
 }
 
 bool hasDelimiter(Uint8List b, [int at = 0]) {
@@ -62,6 +84,28 @@ class ClipInfo {
   /// Stable identity across mounts: name, size and a hash of the clip header.
   /// (Clip names like c0040 repeat on different cards.)
   final String id;
+
+  /// Sensor frames per record ([framesPerRecord]), from the first record of
+  /// the first chunk (512 bytes, read on first use). If that cannot be read:
+  /// what every clip seen so far had, as many frames as fit a height of
+  /// three quarters of the width.
+  late final int subFrames = _readSubFrames();
+
+  int _readSubFrames() {
+    final guess = height <= 0 || 3 * width < 4 * height ? 1 : (3 * width) ~/ (4 * height);
+    if (chunkPaths.isEmpty) return guess;
+    try {
+      final raf = File(chunkPaths.first).openSync();
+      try {
+        final b = raf.readSync(kHeaderSize);
+        return hasDelimiter(b) ? framesPerRecordOf(b) : guess;
+      } finally {
+        raf.closeSync();
+      }
+    } on FileSystemException {
+      return guess;
+    }
+  }
 
   final Map<int, BlackMap?> _blackMaps = {};
 

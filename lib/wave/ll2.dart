@@ -1,4 +1,4 @@
-// 2026-11-27
+// 2026-11-28
 // LL2 (1/8-scale) preview decoding. LL2 is raw packed 10-bit data, LSB-first,
 // 4 colour fields per pixel. See docs/HANDOFF.md and the pixel mapping in
 // WAVE-Vivado hdmi_dark_frame.c (bitOffsetInLL2).
@@ -34,20 +34,30 @@ int ll2PixelOffset(int x, int c, int wLL2) {
 /// Pixels of margin before the first LL2 row in a frame's stream.
 int ll2PxDiscard(int wLL2) => wLL2 == 512 ? 6336 : 3328;
 
-/// Bytes of codestream 0 needed (from the frame's slice start) to decode LL2.
-int ll2BytesNeeded(int w, int h, int fifo0, int flag0) {
-  final wl = w >> 3, hl = h >> 3;
-  final bits = fifo0 + flag0 * 64 + 10 * ll2PxDiscard(wl) + 10 * 4 * wl * hl;
+/// Bits one frame takes in codestream 0 (raw 10-bit, four colour fields).
+int ll2FrameBits(int w, int h) => 40 * (w >> 3) * (h >> 3);
+
+/// Bit position, within its record's codestream 0 slice, where the data of
+/// frame [f] starts (the margin of [ll2PxDiscard] comes first). The frames of
+/// a record follow each other without a gap.
+int ll2StartBit(FrameRef f, int w, int h) =>
+    f.fifo0 + f.flag0 * 64 + f.sub * ll2FrameBits(w, h);
+
+/// Bytes of codestream 0 needed to decode the LL2 of a frame whose data
+/// starts [startBit] bits into them.
+int ll2BytesNeeded(int w, int h, int startBit) {
+  final bits = startBit + 10 * ll2PxDiscard(w >> 3) + ll2FrameBits(w, h);
   return (bits + 7) ~/ 8 + 4;
 }
 
-/// Decodes LL2 from [buf] (stream bytes starting at the frame's cs0 slice).
+/// Decodes LL2 from [buf], stream bytes in which the frame's data starts at
+/// bit [startBit] (what [readLl2Stream] returns: `ll2StartBit(f) & 7`).
 /// [matrix] is the clip's colour matrix; [black] see [rgbaFromDoubled].
-Ll2Image decodeLl2(Uint8List buf, int w, int h, int fifo0, int flag0,
+Ll2Image decodeLl2(Uint8List buf, int w, int h, int startBit,
     {required List<double> matrix, BlackMap? black}) {
   final wl = w >> 3, hl = h >> 3;
   final n = wl * hl;
-  final start = fifo0 + flag0 * 64 + 10 * ll2PxDiscard(wl);
+  final start = startBit + 10 * ll2PxDiscard(wl);
   final bitsPerRow = 10 * 4 * wl;
   final padded = Uint8List(buf.length + 4)..setRange(0, buf.length, buf);
   // Doubled domain: r*2, g1+g2, b*2 -> 0..2046.
@@ -194,16 +204,21 @@ Ll2Image rgbaFromDoubled(Uint16List px, int wl, int hl,
   return Ll2Image(rgba, wl, hl, bm);
 }
 
-/// Reads the stream bytes for frame [cur] (continuing into [next] if the frame's
-/// own slice is too short, since cs0 is one continuous bitstream across frames).
+/// Reads the codestream 0 bytes of frame [cur], from the byte its data starts
+/// in. [next] is the record after [cur]'s: the stream is one continuous
+/// bitstream across records, and the end of a record's last frame sits in the
+/// next record's slice.
 Uint8List readLl2Stream(FrameRef cur, FrameRef? next, int w, int h) {
-  final need = ll2BytesNeeded(w, h, cur.fifo0, cur.flag0);
+  final startBit = ll2StartBit(cur, w, h);
+  final skip = startBit >> 3; // bytes of the slice before this frame
+  final need = ll2BytesNeeded(w, h, startBit & 7);
   final out = Uint8List(need);
   var got = 0;
-  void readFrom(FrameRef f, int count) {
+  void readFrom(FrameRef f, int from, int count) {
+    if (count <= 0) return;
     final raf = File(f.path).openSync();
     try {
-      raf.setPositionSync(f.cs0Start);
+      raf.setPositionSync(f.cs0Start + from);
       final b = raf.readSync(count);
       out.setRange(got, got + b.length, b);
       got += b.length;
@@ -212,21 +227,29 @@ Uint8List readLl2Stream(FrameRef cur, FrameRef? next, int w, int h) {
     }
   }
 
-  readFrom(cur, math.min(need, cur.size0));
+  readFrom(cur, skip, math.min(need, cur.size0 - skip));
   if (got < need && next != null) {
-    readFrom(next, math.min(need - got, next.size0));
+    // Past the end of this record's slice (skip > size0 cannot happen with a
+    // sound header; then the next slice is entered that much further in).
+    final from = skip > cur.size0 ? skip - cur.size0 : 0;
+    readFrom(next, from, math.min(need - got, next.size0 - from));
   }
   return out; // any unread tail stays zero (last frame of a clip)
+}
+
+/// Reads and decodes the LL2 preview of frame [cur]; [next] as in
+/// [readLl2Stream].
+Ll2Image decodeLl2Frame(FrameRef cur, FrameRef? next, int w, int h,
+    {required List<double> matrix, BlackMap? black}) {
+  return decodeLl2(readLl2Stream(cur, next, w, h), w, h, ll2StartBit(cur, w, h) & 7,
+      matrix: matrix, black: black);
 }
 
 /// Decodes one frame's LL2 preview off the UI isolate.
 Future<Ll2Image> decodeFrameLl2(FrameRef cur, FrameRef? next, int w, int h,
     {required List<double> matrix, BlackMap? black}) {
-  return Isolate.run(() {
-    final buf = readLl2Stream(cur, next, w, h);
-    return decodeLl2(buf, w, h, cur.fifo0, cur.flag0,
-        matrix: matrix, black: black);
-  });
+  return Isolate.run(
+      () => decodeLl2Frame(cur, next, w, h, matrix: matrix, black: black));
 }
 
 /// Thumbnail for a clip: a frame near the start of the first chunk. The black
@@ -236,16 +259,14 @@ Future<Ll2Image> decodeThumbnail(String firstChunk, int w, int h, List<double> m
   return Isolate.run(() {
     final idx = scanChunk(firstChunk, maxFrames: 12);
     if (idx.length == 0) throw const FormatException('no frames');
-    // A frame that has a successor where possible: the end of a frame's data
-    // sits in the next frame's slice, so the very last frame of a short clip
-    // would decode with its bottom rows missing.
+    // A record that has a successor where possible: the end of a record's
+    // data sits in the next record's slice, so the very last one of a short
+    // clip would decode with its bottom rows missing.
     final k = math.max(0, math.min(8, idx.length - 2));
     FrameRef ref(int i) => FrameRef(firstChunk, idx.offsets[i], idx.size0[i],
         idx.fifo0[i], idx.flag0[i]);
-    final cur = ref(k);
-    final next = k + 1 < idx.length ? ref(k + 1) : null;
-    final buf = readLl2Stream(cur, next, w, h);
     final black = kwiPath == null ? null : loadBlackMap(kwiPath, firstChunk, w, h, w >> 3, h >> 3);
-    return decodeLl2(buf, w, h, cur.fifo0, cur.flag0, matrix: matrix, black: black);
+    return decodeLl2Frame(ref(k), k + 1 < idx.length ? ref(k + 1) : null, w, h,
+        matrix: matrix, black: black);
   });
 }

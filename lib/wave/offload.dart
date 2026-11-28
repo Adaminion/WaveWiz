@@ -1,6 +1,6 @@
-// 2026-11-23
-// Trimmed offload: copies chosen frame ranges, byte for byte, into new
-// camera-native clips (one clip folder per range). Sources are only read.
+// 2026-11-28
+// Trimmed offload: copies the records of chosen frame ranges, byte for byte,
+// into new camera-native clips (one clip folder per range). Sources are only read.
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:typed_data';
@@ -25,6 +25,8 @@ class OffloadItem {
   final List<RunData> runs;
 
   int get bytes => runs.fold(0, (a, r) => a + r.lengths.fold(0, (b, l) => b + l));
+
+  /// Records to copy (each holds one frame or, at reduced heights, several).
   int get frames => runs.fold(0, (a, r) => a + r.lengths.length);
 }
 
@@ -204,7 +206,7 @@ void _worker(List<Object> a) {
         found += scanChunk(f).length;
       }
       if (found != frames) {
-        throw FileSystemException('Verification failed: wrote $frames frames, found $found', dir.path);
+        throw FileSystemException('Verification failed: wrote $frames records, found $found', dir.path);
       }
       port.send('out:${dir.path}');
     }

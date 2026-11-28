@@ -1,4 +1,4 @@
-<!-- 2026-11-27 -->
+<!-- 2026-11-28 -->
 # Wave Browser — project handoff
 
 ## Goal
@@ -34,12 +34,13 @@ Seen: 2048×1024 @ 1548 fps, 2048×512 @ 2955, 2048×640 @ 2408; shutter 360/270
 After that: two 64 KiB `DarkFrame_s` tables (`hdmi_dark_frame.h`) at 0x200 and 0x10200, a cold and a warm dark frame: `row[3072]` then `col[4096]`, each entry four int16 (G1, R1, B1, G2), then u16 offsetBot, u16 offsetTop, s8 temp (°C). Decoded in `lib/wave/dark_frame.dart`, see "Black level and look" below.
 
 ### .kwv (frame chunks)
-A chunk is a run of frames. Each frame = 512 B `FrameHeader_s` + 16 codestream slices written back to back (cs0..cs15, each `csSize[i]` bytes). Next frame offset = off + 512 + sum(csSize). Frames are not split across chunks (to verify).
+A chunk is a run of records. Each record = 512 B `FrameHeader_s` + 16 codestream slices written back to back (cs0..cs15, each `csSize[i]` bytes). Next record offset = off + 512 + sum(csSize). Records are not split across chunks (to verify).
+**A record is not always one frame.** At full height it holds one sensor frame; at reduced heights it holds several, back to back in every codestream (see "Several sensor frames per record" below). The firmware source and this document say "frame" for the record in many places; where it matters the text says which is meant.
 FrameHeader_s (little-endian), offsets:
 - 0x00 char[12] "WAVE HELLO!\n"
-- 0x0C u32 nFrame (frame number, increments by 1)
+- 0x0C u32 nFrame (number of the record, increments by 1 per record)
 - 0x10 u32 nFrameBacklog
-- 0x14 u64 tFrameRead_us (sensor read timestamp, µs; delta ≈ 1e6/fps)
+- 0x14 u64 tFrameRead_us (sensor read timestamp, µs; delta ≈ frames per record × 1e6/fps)
 - 0x1C u64 tFrameWrite_us
 - 0x24 u32 csFIFOFlags (bits 16+i = extra 64-bit discard for codestream i)
 - 0x28 u16 w, 0x2A u16 h
@@ -67,10 +68,10 @@ Codestream map (from hdmi.c): cs0 = LL2, cs1 = LH2, cs2 = HL2, cs3 = HH2. cs4..c
   - `lib/wave/video_export.dart` pipes LL1 frames into ffmpeg (H.264 mp4, one video per marked range).
 - **Full-res (stage 1): working** (`lib/wave/full.dart`, checked on every clip size seen: 2048x256..1536 and 4096x1920..3072).
   - cs4..cs15 are LH1 (cs4-7), HL1 (cs8-11) and HH1 (cs12-15), colour order within each group G1, R, B, G2 (from `Encoder_v1_0.v`). Same VLC and dequantiser as stage 2; quantiser multipliers from frame header 0x30 (low 16 bits HL1/LH1, high 16 bits HH1).
-  - Each stream is one colour, w/4 x h/4 values per frame (131072 in 2K, 786432 in 4K, exactly one frame per slice window). Row of w/4 values; position i in the row -> column: bits 1:0 stay, bits 4:2 become the top three column bits (8:6 in 2K, 9:7 in 4K), bits 8:5 (9:5 in 4K) the remaining middle bits. No 1-column wrap shift (unlike LL2).
+  - Each stream is one colour, w/4 x h/4 values per frame (131072 at 2048x1024, 786432 at 4096x3072). Row of w/4 values; position i in the row -> column: bits 1:0 stay, bits 4:2 become the top three column bits (8:6 in 2K, 9:7 in 4K), bits 8:5 (9:5 in 4K) the remaining middle bits. No 1-column wrap shift (unlike LL2).
   - Start margin: 1184 values in 2K, 2144 in 4K (the tail of the previous frame; decode through them). Found by maximising sharpness of the reconstruction; row offsets one row away give visible stripes. Same for all heights.
   - Reconstruction: the same inverse 2/6 stage as stage 2, applied to LL1 (from stage 2) + LH1/HL1/HH1, giving each colour field at w/2 x h/2. The four fields interleave into the raw Bayer mosaic; cell layout B G2 / G1 R (chosen by minimising colour fringes; weak evidence, a vertical or horizontal flip would only shift fringes by one pixel). Bilinear demosaic to w x h, then the same colour pipeline as LL1.
-  - Speed in Dart (8 cores): about 40 frames/s for 2K clips, 7 frames/s for 4K clips (export).
+  - Speed in Dart (8 cores): about 40 frames/s for 2048x1024 clips, 7 frames/s for 4096x3072 (export); 120 frames/s at 2048x576.
 - Colour (working, `rgbaFromDoubled` in `lib/wave/ll2.dart`): black level from the clip's dark frames, then the clip's own 3x3 matrix from the .kwi header (m5600K at 0x24, m3200K at 0x48, 9 floats each: RtoR, GtoR, BtoR, RtoG, ... blended by colorTemp as in `hdmi_lut1d.c`), exposure x0.85, then the camera's G18M3 display curve (gamma 1.8 with linear toe) with a black floor, a highlight shoulder and white for clipped green. See "Black level and look" below.
 
 ## Suggested app architecture
@@ -152,8 +153,9 @@ of 11/11/11), brighter towards the right of the frame.
   rows are centred (`yStart = (3072 - h * 4096 / w) / 2`). After row + column are subtracted,
   black is a flat pedestal of 64 (`kBlackPedestal`; measured 60 to 66 on eight 2K clips at
   two gain settings and sensor temperatures of 28 to 43 °C, standard deviation 1 to 2 where
-  the raw picture had 6 to 8). **4K is implemented from the firmware source but not checked:
-  no 4K footage was on disk.**
+  the raw picture had 6 to 8). 4K follows the firmware source. Looked at on 2026-11-28 on
+  three 4K clips (4096x3072 and 4096x704): the darkest areas sit at 11 to 14 of 255 with no
+  left-right gradient. Not compared with a Wave Player export of a 4K clip.
 - `ClipInfo.blackMap(imgW, imgH)` loads and keeps the map per picture size; the clip page,
   the paused full-res view and video export pass it to the decoders, thumbnails load it in
   their worker (`decodeThumbnail(kwiPath:)`). Without dark frames the old estimate is used
@@ -171,15 +173,65 @@ of 11/11/11), brighter towards the right of the frame.
   2K frame).
 - Wave Player crops 8 rows (4 top, 4 bottom) and numbers frames per sensor frame, see next.
 
-## Known gap: several sensor frames per record (found 2026-11-27, not fixed)
-At reduced heights one 512 B "frame" record holds more than one sensor frame, back to back
-in every codestream: in 2K mode `floor(1536 / h)` of them (1 at 1024, 2 at 640 and 576, 3 at
-512, 6 at 256). Seen two ways: `csSize[0]` is that many times the LL2 size (`5 * (w/8) *
-(h/8)` bytes), and `tFrameRead_us` advances by that many frame times per record. Sub-frame k
-of LL2 starts `k * 40 * (w/8) * (h/8)` bits after the first (checked: a complete, different
-picture). The app only decodes the first sub-frame of each record, so at those heights the
-preview, the frame count, the "real time" figures and the H.264 export show every 2nd, 3rd or
-6th frame (Wave Player exports 2x / 6x as many frames from the same folders). Camera-file
-offload is not affected: it copies whole records. A fix has to index frames as (record,
-sub-frame), decode sub-frames in all 16 streams, and convert saved marks, which are in records.
+## Several sensor frames per record (0.1.6+23)
+At reduced heights one record (512 B header + 16 codestream slices) holds more than one
+sensor frame, back to back in every codestream. Up to 0.1.5 the app took a record for a
+frame and decoded only the first one, so at those heights the preview, the frame count, the
+"real time" figures and the H.264 export had every 2nd, 3rd, 4th or 6th frame only. Camera-
+file offload was never affected (it copies whole records). Found because Wave Player's frame
+numbers for the same folders were 2x and 6x ours.
 
+Facts (30 clips, half a million records):
+- Frames per record is constant within a clip: 1 at 2048x1024, x960 and 4096x2048, x3072;
+  2 at 2048x640 and x576; 3 at 2048x512; 6 at 2048x256; 4 at 4096x704. That is
+  `floor(3w / 4h)`: as many frames as fit a height of three quarters of the width.
+- It shows in the header: `csSize[0]` is exactly that many times the LL2 size of one frame
+  (`5 * (w/8) * (h/8)` bytes, LL2 is raw). `framesPerRecord` (`kwi.dart`) uses this, not the
+  formula; the formula is only the fallback when the first chunk cannot be read.
+- `nFrame` counts records; `tFrameRead_us` advances by frames-per-record frame times.
+  The clip header's fps is the sensor's frame rate, so times are frames / fps.
+- Frame k of a record: in LL2 it starts `k * 40 * (w/8) * (h/8)` bits after the first; in
+  the variable-length streams it simply follows frame k-1 (`4 * (w/8) * (h/8)` values per
+  frame in every stream: four colours of w/8 x h/8 in stage 2, one of w/4 x h/4 in stage
+  1). The start margins (3328 / 6336 values in stage 2, 1184 / 2144 in stage 1) come once,
+  at the start of the record. The quantisers in the header apply to all its frames.
+- Order in time is frame 0, 1, 2, ... then the next record (checked against Wave Player on a
+  moving stretch of a 5411 fps clip, native frame n -> ours n, step by step across records).
+- Frames at any place in a record match Wave Player's export as well as the first does:
+  mean absolute error 3.3 of 255 for all six places (2048x256), 2.9 for both (2048x576).
+
+Code:
+- `ChunkIndex.subs`, set by `scanChunk` from the first record's header. `ClipIndex` counts
+  frames: `frame(g)` gives a `FrameRef` with `sub` (place in the record), `after(g)` the
+  record after g's (the end of a record's data is in the next record's slice; this replaces
+  "frame g + 1" as the decoders' `next`), `records(a, b)` the records of a range plus the
+  one after, `runs(a, b, spill:)` the same as byte runs for copying.
+- LL2: `ll2StartBit` / `readLl2Stream` read from the byte the frame starts in;
+  `decodeLl2Frame` reads and decodes.
+- LL1 and full: `RecordReader` (`ll1.dart`) takes frames out of a record in order (`ll1()`,
+  `readMosaic(reader)` in `full.dart`), `skip(n)` passes over frames without decoding
+  (`skipVlc`, a table lookup per group of four values). `decodeLl1` / `decodeMosaic` take
+  `sub:`. Going straight to frame k costs a pass over the k frames before it.
+- Video export (`video_export.dart`): `VideoItem.refs` is now one entry per record, with
+  `subs` and `first` (place of the first frame in refs[0]). Workers decode whole records,
+  about four frames per batch, and get only their own records (`_Job`): the old code copied
+  the whole reference list to the isolate for every batch. Measured, full resolution,
+  2048x576: 120 frames/s (was 104).
+- Offload copies whole records, so a range that starts or ends inside a record brings the
+  record's other frames along (plus the record after the range, as before).
+- Marks (`wavewiz.json`) are in frames and saved with `"unit": "frame"`. Entries without it
+  are from before and count records: `AppStore.loadMarks(framesPerRecord:)` converts them
+  on load (start * n, end * n + n - 1), `ClipMarks.of(clip)` passes `ClipInfo.subFrames`.
+- Clip page: the status line shows the camera's record number and the place in the record
+  (`camera #1234·2`) where a record holds several frames.
+- Tests: `test/subframe_test.dart` (index, marks, every frame of a record at each size on a
+  2K and a 4K clip, offload, export) and one clip-page test in `ui_test.dart`.
+
+Seen while checking, not changed: the bottom 2 to 4 rows of every frame carry a faint echo
+of the top of the next frame (the camera's wavelet runs across frame boundaries; the decoder
+clamps the edges). This is the same for single-frame records and is probably why Wave Player
+crops 4 rows top and bottom.
+
+Test footage of 2026-11-28 (`~/Movies/wavewiz tests/261128`, a slate and a flip clock):
+c0000 4096x3072 150 fps, c0001 4096x704 150, c0002 2048x960 360, c0003 and c0004 2048x512
+360, c0005 2048x640 2408, c0006 4096x3072 300 (shutter 90), c0007 2048x512 2955.

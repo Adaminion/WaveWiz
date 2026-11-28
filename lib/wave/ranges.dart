@@ -1,7 +1,8 @@
-// 2026-11-19
+// 2026-11-28
 import 'package:flutter/foundation.dart';
 
 import '../app_store.dart';
+import 'kwi.dart';
 
 /// An inclusive range of frames (global frame indices within a clip).
 class FrameRange {
@@ -32,8 +33,8 @@ List<FrameRange> mergeRanges(Iterable<FrameRange> input) {
 /// In/out marks for one clip: any number of ranges, plus an open in-point.
 /// Saved to disk on every change.
 class ClipMarks extends ChangeNotifier {
-  ClipMarks._(this.id, this.name) {
-    final s = AppStore.loadMarks(id);
+  ClipMarks._(this.id, this.name, int Function()? framesPerRecord) {
+    final s = AppStore.loadMarks(id, framesPerRecord: framesPerRecord);
     _ranges.addAll(s.ranges);
     _pendingIn = s.pendingIn;
   }
@@ -106,6 +107,13 @@ class ClipMarks extends ChangeNotifier {
   }
 
   static final Map<String, ClipMarks> _byClip = {};
-  static ClipMarks forClip(String id, String name) =>
-      _byClip.putIfAbsent(id, () => ClipMarks._(id, name));
+
+  /// The marks of the clip with identity [id]. [framesPerRecord] converts
+  /// marks saved by versions that counted records (see AppStore.loadMarks).
+  static ClipMarks forClip(String id, String name, {int Function()? framesPerRecord}) =>
+      _byClip.putIfAbsent(id, () => ClipMarks._(id, name, framesPerRecord));
+
+  /// The marks of [clip].
+  static ClipMarks of(ClipInfo clip) =>
+      forClip(clip.id, clip.name, framesPerRecord: () => clip.subFrames);
 }

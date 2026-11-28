@@ -1,4 +1,4 @@
-// 2026-11-27
+// 2026-11-28
 import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
@@ -42,7 +42,7 @@ class ClipPage extends StatefulWidget {
 
 class _ClipPageState extends State<ClipPage> with SingleTickerProviderStateMixin {
   late final ClipIndex _index = ClipIndex.forClip(widget.clip);
-  late final ClipMarks _marks = ClipMarks.forClip(widget.clip.id, widget.clip.name);
+  late final ClipMarks _marks = ClipMarks.of(widget.clip);
 
   // Playback (J/K/L/Space). Rates are frames shown per second; the playhead
   // follows the clock and skips frames the decoder can't keep up with.
@@ -130,7 +130,7 @@ class _ClipPageState extends State<ClipPage> with SingleTickerProviderStateMixin
     if (cur == null) return;
     _busy = true;
     try {
-      final im = await decodeFrameLl2(cur, _index.frame(g + 1), widget.clip.width,
+      final im = await decodeFrameLl2(cur, _index.after(g), widget.clip.width,
           widget.clip.height,
           matrix: widget.clip.colorMatrix, black: _black);
       _black ??= im.black;
@@ -170,7 +170,7 @@ class _ClipPageState extends State<ClipPage> with SingleTickerProviderStateMixin
     if (cur == null) return;
     _fullBusy = true;
     try {
-      final im = await decodeFrameFull(cur, _index.frame(g + 1), widget.clip.width,
+      final im = await decodeFrameFull(cur, _index.after(g), widget.clip.width,
           widget.clip.height,
           matrix: widget.clip.colorMatrix, black: _blackFull);
       _blackFull ??= im.black;
@@ -396,7 +396,13 @@ class _ClipPageState extends State<ClipPage> with SingleTickerProviderStateMixin
   Widget build(BuildContext context) {
     final c = widget.clip;
     final n = _index.frameCount;
+    // The camera numbers records; where a record holds several frames, the
+    // frame's place in it follows (camera #1234·2).
     final camN = n > 0 ? _index.cameraFrameNumber(_frame) : null;
+    final subs = _index.subFrames;
+    final camLabel = camN == null
+        ? ''
+        : '  (camera #$camN${subs > 1 ? '·${_index.frame(_frame)!.sub + 1}' : ''})';
     final pending = _marks.pendingCount;
     final exportable = pending > 0 && _index.complete;
     return Scaffold(
@@ -465,8 +471,7 @@ class _ClipPageState extends State<ClipPage> with SingleTickerProviderStateMixin
                     runSpacing: 4,
                     crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
-                      Text('Frame ${n == 0 ? 0 : _frame + 1} / $n'
-                          '${camN != null ? '  (camera #$camN)' : ''}  ·  '
+                      Text('Frame ${n == 0 ? 0 : _frame + 1} / $n$camLabel  ·  '
                           '${_t(_frame)} real time'),
                       OutlinedButton(onPressed: n == 0 ? null : _markIn, child: const Text('I  In')),
                       OutlinedButton(onPressed: n == 0 ? null : _markOut, child: const Text('O  Out')),

@@ -1,4 +1,4 @@
-// 2026-11-27
+// 2026-11-28
 // H.264 export of marked ranges: half-res (LL1, a quarter of the sensor
 // width) or full-res decode in worker isolates, frames piped to ffmpeg. One
 // .mp4 per range; each camera frame becomes one video frame at the chosen
@@ -9,6 +9,8 @@ import 'dart:io';
 import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
+
+import 'package:flutter/foundation.dart' show visibleForTesting;
 
 import 'dark_frame.dart';
 import 'full.dart';
@@ -34,8 +36,8 @@ String? findFfmpeg() {
   return null;
 }
 
-/// One range to render: frames [refs] (the last entry, if [count] < refs.length,
-/// is only needed to decode the final frame).
+/// One range to render: [count] frames, the first of them frame [first] of
+/// the record [refs] starts with.
 class VideoItem {
   VideoItem({
     required this.name,
@@ -44,20 +46,31 @@ class VideoItem {
     required this.refs,
     required this.count,
     required this.matrix,
+    this.subs = 1,
+    this.first = 0,
     this.black,
     this.full = false,
   });
   final String name; // output file name without extension
   final int width; // clip (sensor) size; the video is a quarter of it, or all of it if [full]
   final int height;
+
+  /// The records that hold the frames, in order, then (if there is one) the
+  /// record after them, which holds the end of the last frame's data
+  /// (`ClipIndex.records`).
   final List<FrameRef> refs;
   final int count;
   final List<double> matrix; // clip colour matrix (3x3, row-major)
+  final int subs; // sensor frames per record
+  final int first; // place of the first frame within refs[0]: 0..subs-1
   final BlackMap? black; // dark-frame black level for the video size; null = estimate
   final bool full; // decode every codestream: full sensor resolution
 
   int get videoWidth => full ? width : width ~/ 4;
   int get videoHeight => full ? height : height ~/ 4;
+
+  /// Records the frames are in (the record after them not counted).
+  int get records => (first + count + subs - 1) ~/ subs;
 }
 
 class VideoPlan {
@@ -106,8 +119,9 @@ class VideoJob {
         throw FileSystemException('File already exists', out.path);
       }
       // One black level for the whole range: the clip's dark frames, or
-      // (without them) an estimate from the first frame.
-      final first = await Isolate.run(() => _decodeBatch(item, 0, 1, item.black));
+      // (without them) an estimate from the first frame. The first record
+      // is decoded alone for that; the rest in parallel.
+      final first = await _decode(_Job.of(item, 0, 1, item.black));
       final black = first.black;
 
       final proc = await Process.start(ffmpeg, [
@@ -128,27 +142,32 @@ class VideoJob {
       // ffmpeg exiting early (bad args, disk full) surfaces as a stdin error.
       final stdinDone = proc.stdin.done.catchError((Object _) {});
 
-      const batch = 4;
+      // About four frames per batch, in whole records: a record's frames
+      // are decoded in one pass over its streams.
+      final batch = math.max(1, 4 ~/ item.subs);
+      final records = item.records;
       final pending = <Future<_Batch>>[];
-      var nextStart = 1; // frame 0 is already decoded
+      var nextStart = 1; // record 0 is already decoded
       Future<_Batch> launch() {
         final s = nextStart;
-        final c = math.min(batch, item.count - s);
+        final c = math.min(batch, records - s);
         nextStart += c;
-        return Isolate.run(() => _decodeBatch(item, s, c, black));
+        return _decode(_Job.of(item, s, c, black));
       }
 
       try {
-        proc.stdin.add(first.frames.first);
-        doneFrames++;
+        for (final f in first.frames) {
+          proc.stdin.add(f);
+          doneFrames++;
+        }
         onUpdate();
-        while (pending.length < workers && nextStart < item.count) {
+        while (pending.length < workers && nextStart < records) {
           pending.add(launch());
         }
         while (pending.isNotEmpty) {
           final b = await pending.removeAt(0);
           if (cancelled) break;
-          if (nextStart < item.count) pending.add(launch());
+          if (nextStart < records) pending.add(launch());
           for (final f in b.frames) {
             proc.stdin.add(f);
             doneFrames++;
@@ -186,27 +205,70 @@ class _Batch {
   final BlackMap? black;
 }
 
-_Batch _decodeBatch(VideoItem item, int start, int count, BlackMap? black) {
+/// What one worker decodes: the wanted frames of a few consecutive records.
+/// Carries only what it needs, since every job is copied to its isolate
+/// (a whole [VideoItem], with a reference per record of the range, is not).
+class _Job {
+  _Job(this.refs, this.records, this.lo, this.hi, this.subs, this.width, this.height,
+      this.matrix, this.black, this.full);
+
+  /// Records [start]..[start]+[count]-1 of [item] (counted from its first).
+  factory _Job.of(VideoItem item, int start, int count, BlackMap? black) {
+    final end = math.min(start + count + 1, item.refs.length); // + the record after
+    return _Job(
+      item.refs.sublist(start, end),
+      math.min(count, item.refs.length - start),
+      // Frames wanted, numbered from the first frame of refs[0] of this job.
+      math.max(item.first - start * item.subs, 0),
+      math.min(item.first + item.count - start * item.subs, count * item.subs),
+      item.subs,
+      item.width,
+      item.height,
+      item.matrix,
+      black,
+      item.full,
+    );
+  }
+
+  final List<FrameRef> refs; // the records, then the record after them if any
+  final int records;
+  final int lo; // first wanted frame
+  final int hi; // one past the last wanted frame
+  final int subs;
+  final int width;
+  final int height;
+  final List<double> matrix;
+  final BlackMap? black;
+  final bool full;
+}
+
+/// The frames of records [start]..[start]+[count]-1 of [item] (counted from
+/// its first), decoded the way a worker does.
+@visibleForTesting
+List<Uint8List> decodeItemRecords(VideoItem item, int start, int count) =>
+    _decodeJob(_Job.of(item, start, count, item.black)).frames;
+
+// A top-level function, so that the closure sent to the isolate holds
+// nothing but the job.
+Future<_Batch> _decode(_Job job) => Isolate.run(() => _decodeJob(job));
+
+_Batch _decodeJob(_Job job) {
   final out = <Uint8List>[];
-  var bl = black;
-  for (var k = start; k < start + count; k++) {
-    final cur = item.refs[k];
-    final next = k + 1 < item.refs.length ? item.refs[k + 1] : null;
-    final im = item.full
-        ? mosaicToRgba(
-            decodeMosaic(readFrameStreams(cur, next, count: 16), item.width, item.height),
-            item.width,
-            item.height,
-            matrix: item.matrix,
-            black: black,
-          )
-        : ll1ToRgba(
-            decodeLl1(readFrameStreams(cur, next), item.width, item.height),
-            matrix: item.matrix,
-            black: black,
-          );
-    bl ??= im.black;
-    out.add(im.rgba);
+  var bl = job.black;
+  for (var r = 0; r < job.records; r++) {
+    final from = math.max(job.lo, r * job.subs), to = math.min(job.hi, (r + 1) * job.subs);
+    if (from >= to) continue;
+    final next = r + 1 < job.refs.length ? job.refs[r + 1] : null;
+    final reader = RecordReader(
+        readFrameStreams(job.refs[r], next, count: job.full ? 16 : 4), job.width, job.height)
+      ..skip(from - r * job.subs);
+    for (var k = from; k < to; k++) {
+      final im = job.full
+          ? mosaicToRgba(readMosaic(reader), job.width, job.height, matrix: job.matrix, black: bl)
+          : ll1ToRgba(reader.ll1(), matrix: job.matrix, black: bl);
+      bl ??= im.black;
+      out.add(im.rgba);
+    }
   }
   return _Batch(out, bl);
 }

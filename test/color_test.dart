@@ -1,4 +1,4 @@
-// 2026-11-27
+// 2026-11-28
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -108,8 +108,7 @@ void main() {
     expect(identical(c.blackMap(c.width >> 3, c.height >> 3), map), isTrue); // kept
     final idx = scanChunk(c.chunkPaths.first, maxFrames: 8);
     FrameRef ref(int i) => FrameRef(c.chunkPaths.first, idx.offsets[i], idx.size0[i], idx.fifo0[i], idx.flag0[i]);
-    final buf = readLl2Stream(ref(5), ref(6), c.width, c.height);
-    final im = decodeLl2(buf, c.width, c.height, idx.fifo0[5], idx.flag0[5], matrix: c.colorMatrix, black: map);
+    final im = decodeLl2Frame(ref(5), ref(6), c.width, c.height, matrix: c.colorMatrix, black: map);
     expect(identical(im.black, map), isTrue);
     // Black is the pedestal plus a few counts of row and column pattern
     // (doubled units), well above what the 0.1% estimate used to find.

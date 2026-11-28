@@ -1,4 +1,4 @@
-// 2026-11-19
+// 2026-11-28
 // Small JSON store in the app-support folder: In/Out marks per clip (so a
 // crash or quit loses nothing) and the export-name prefix. Never touches the
 // camera drive.
@@ -68,16 +68,23 @@ class AppStore {
   static Map<String, dynamic> get _clips =>
       (_data['clips'] ??= <String, dynamic>{}) as Map<String, dynamic>;
 
-  static ({List<FrameRange> ranges, int? pendingIn}) loadMarks(String id) {
+  /// Marks of clip [id], in frames. Marks saved before 0.1.6 count records
+  /// (the app then took a record for a frame); those are converted with
+  /// [framesPerRecord], asked for only when needed: a range covers all the
+  /// frames of its records. Without it they are taken as they are.
+  static ({List<FrameRange> ranges, int? pendingIn}) loadMarks(String id,
+      {int Function()? framesPerRecord}) {
     try {
       final m = _clips[id] as Map<String, dynamic>?;
       if (m == null) return (ranges: <FrameRange>[], pendingIn: null);
+      final n = m['unit'] == 'frame' || framesPerRecord == null ? 1 : framesPerRecord();
       final r = [
         for (final p in (m['ranges'] as List))
-          FrameRange((p as List)[0] as int, p[1] as int,
+          FrameRange(((p as List)[0] as int) * n, (p[1] as int) * n + n - 1,
               exported: p.length > 2 && p[2] == 1)
       ];
-      return (ranges: r, pendingIn: m['pendingIn'] as int?);
+      final pin = m['pendingIn'] as int?;
+      return (ranges: r, pendingIn: pin == null ? null : pin * n);
     } catch (_) {
       return (ranges: <FrameRange>[], pendingIn: null);
     }
@@ -89,6 +96,7 @@ class AppStore {
     } else {
       _clips[id] = {
         'name': name,
+        'unit': 'frame',
         'ranges': [for (final r in ranges) [r.start, r.end, r.exported ? 1 : 0]],
         'pendingIn': pendingIn,
       };

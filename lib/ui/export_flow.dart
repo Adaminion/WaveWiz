@@ -1,4 +1,4 @@
-// 2026-11-27
+// 2026-11-28
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -24,7 +24,7 @@ const int kShortRangeFrames = 24;
 Future<void> runExportFlow(BuildContext context, List<ClipInfo> clips) async {
   final marked = [
     for (final c in clips)
-      if (ClipMarks.forClip(c.id, c.name).pendingCount > 0) c
+      if (ClipMarks.of(c).pendingCount > 0) c
   ];
   if (marked.isEmpty) return;
 
@@ -45,20 +45,21 @@ Future<void> runExportFlow(BuildContext context, List<ClipInfo> clips) async {
     if (ok != true || !context.mounted) return;
   }
 
-  // Frame runs per clip and range (+1 frame: the end frame's data can spill
-  // into the next frame's slice).
+  // Record runs per clip and range. Camera files are copied in whole records
+  // (a record holds one frame or, at reduced heights, several), plus the
+  // record after the range: the end of the last frame's data sits in it.
   final pending = <ExportPending>[];
   for (final c in marked) {
     final idx = indexes[c.id]!;
     final last = idx.frameCount - 1;
     final merged = [
-      for (final r in mergeRanges(ClipMarks.forClip(c.id, c.name).ranges.where((r) => !r.exported)))
+      for (final r in mergeRanges(ClipMarks.of(c).ranges.where((r) => !r.exported)))
         if (r.start <= last) FrameRange(r.start, math.min(r.end, last))
     ];
     pending.add((
       clip: c,
       frames: merged,
-      ranges: [for (final r in merged) idx.runs(r.start, math.min(r.end + 1, last))],
+      ranges: [for (final r in merged) idx.runs(r.start, r.end, spill: true)],
     ));
   }
 
@@ -130,7 +131,6 @@ Future<void> runExportFlow(BuildContext context, List<ClipInfo> clips) async {
     final vitems = <VideoItem>[];
     for (final p in pending) {
       final idx = indexes[p.clip.id]!;
-      final last = idx.frameCount - 1;
       for (var i = 0; i < p.frames.length; i++) {
         final r = p.frames[i];
         final d = choice.full ? 1 : 4;
@@ -138,7 +138,9 @@ Future<void> runExportFlow(BuildContext context, List<ClipInfo> clips) async {
           name: nameFor(p, i),
           width: p.clip.width,
           height: p.clip.height,
-          refs: [for (var g = r.start; g <= math.min(r.end + 1, last); g++) idx.frame(g)!],
+          refs: idx.records(r.start, r.end),
+          subs: idx.subFrames,
+          first: idx.frame(r.start)!.sub,
           count: r.length,
           matrix: p.clip.colorMatrix,
           black: p.clip.blackMap(p.clip.width ~/ d, p.clip.height ~/ d),
@@ -153,7 +155,7 @@ Future<void> runExportFlow(BuildContext context, List<ClipInfo> clips) async {
   }
   if (allOk) {
     for (final p in pending) {
-      ClipMarks.forClip(p.clip.id, p.clip.name).markExported(p.frames);
+      ClipMarks.of(p.clip).markExported(p.frames);
     }
   }
 }
@@ -255,7 +257,7 @@ class _ExportConfirmDialogState extends State<ExportConfirmDialog> {
       for (final r in p.ranges) {
         for (final run in r) {
           b += run.lengths.fold(0, (a, l) => a + l);
-          f += run.lengths.length;
+          f += run.lengths.length * p.clip.subFrames; // whole records
         }
       }
       for (final r in p.frames) {

@@ -1,4 +1,4 @@
-// 2026-11-27
+// 2026-11-28
 import 'dart:ui' as ui;
 
 import 'package:file_picker/file_picker.dart';
@@ -28,7 +28,7 @@ class _BrowserPageState extends State<BrowserPage> {
     // warn before switching away from clips that have some.
     var n = 0, clipsWith = 0;
     for (final c in _clips) {
-      final m = ClipMarks.forClip(c.id, c.name).pendingCount;
+      final m = ClipMarks.of(c).pendingCount;
       n += m;
       if (m > 0) clipsWith++;
     }
@@ -87,7 +87,7 @@ class _BrowserPageState extends State<BrowserPage> {
     );
     if (ok != true) return;
     for (final c in _clips) {
-      ClipMarks.forClip(c.id, c.name).clear();
+      ClipMarks.of(c).clear();
     }
   }
 
@@ -106,12 +106,12 @@ class _BrowserPageState extends State<BrowserPage> {
           if (_clips.isNotEmpty)
             ListenableBuilder(
               listenable: Listenable.merge([
-                for (final c in _clips) ClipMarks.forClip(c.id, c.name),
+                for (final c in _clips) ClipMarks.of(c),
               ]),
               builder: (context, _) {
                 var n = 0, clipsWith = 0, all = 0, clipsAll = 0;
                 for (final c in _clips) {
-                  final marks = ClipMarks.forClip(c.id, c.name);
+                  final marks = ClipMarks.of(c);
                   final m = marks.pendingCount;
                   n += m;
                   if (m > 0) clipsWith++;
@@ -241,9 +241,9 @@ class ClipCard extends StatelessWidget {
                     top: 6,
                     right: 6,
                     child: ListenableBuilder(
-                      listenable: ClipMarks.forClip(clip.id, clip.name),
+                      listenable: ClipMarks.of(clip),
                       builder: (context, _) {
-                        final marks = ClipMarks.forClip(clip.id, clip.name);
+                        final marks = ClipMarks.of(clip);
                         final n = marks.pendingCount;
                         final done = marks.exportedCount;
                         if (n == 0 && done == 0) return const SizedBox.shrink();

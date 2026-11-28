@@ -1,4 +1,4 @@
-// 2026-11-27
+// 2026-11-28
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -17,6 +17,7 @@ import 'package:wavewiz/wave/ranges.dart';
 
 // Real footage is optional: the tests that need it skip when it is absent.
 const sample = '/Users/adaminion/Movies/wave1113/c0042';
+const sample3 = '/Users/adaminion/Movies/wave1113/c0040'; // 2048x512: 3 frames per record
 
 ClipInfo _clip(String name, {int bytes = 32727664640}) => ClipInfo(
       name: name,
@@ -217,6 +218,41 @@ void main() {
     expect(find.textContaining('fps  ·  '), findsNothing);
     expect(frame(), 1); // stop returns to the first frame
   }, skip: !have);
+
+  testWidgets('clip page steps through the frames of a record', (tester) async {
+    tester.view.physicalSize = const Size(1200, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final clip = ClipInfo.findClips(sample3).single;
+    await tester.pumpWidget(MaterialApp(home: ClipPage(clip: clip)));
+    final idx = ClipIndex.forClip(clip);
+    await tester.runAsync(() async {
+      while (!idx.complete && idx.error == null) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+    });
+    await tester.pump();
+    expect(idx.subFrames, 3);
+    final records = idx.chunks.fold(0, (a, c) => a + c!.length);
+    expect(idx.frameCount, 3 * records);
+    String label() => tester.widget<Text>(find.textContaining(RegExp(r'^Frame \d+ / '))).data!;
+    final first = idx.cameraFrameNumber(0)!;
+    // Every sensor frame counts; the camera's number is the record's, with
+    // the frame's place in it.
+    expect(label(), startsWith('Frame 1 / ${3 * records}  (camera #$first·1)'));
+    Future<void> forward() async {
+      await tester.tap(find.byKey(const ValueKey('t-forward')));
+      await tester.pump();
+    }
+
+    await forward();
+    expect(label(), startsWith('Frame 2 / ${3 * records}  (camera #$first·2)'));
+    await forward();
+    await forward();
+    expect(label(), startsWith('Frame 4 / ${3 * records}  (camera #${first + 1}·1)'));
+    // Real time follows the sensor's frame rate: frame 4 is 3 frame times in.
+    expect(label(), endsWith('${(3 / clip.fps).toStringAsFixed(3)} s real time'));
+  }, skip: !Directory(sample3).existsSync());
 
   testWidgets('offload dialog closes itself only when asked to (a video export follows)', (tester) async {
     final clip = ClipInfo.findClips(sample).single;
