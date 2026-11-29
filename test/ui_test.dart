@@ -1,6 +1,7 @@
 // 2026-11-28
 import 'dart:io';
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -252,6 +253,48 @@ void main() {
     expect(label(), startsWith('Frame 4 / ${3 * records}  (camera #${first + 1}·1)'));
     // Real time follows the sensor's frame rate: frame 4 is 3 frame times in.
     expect(label(), endsWith('${(3 / clip.fps).toStringAsFixed(3)} s real time'));
+  }, skip: !Directory(sample3).existsSync());
+
+  testWidgets('clip page hides the edge rows, as video exports cut them', (tester) async {
+    tester.view.physicalSize = const Size(1200, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final clip = ClipInfo.findClips(sample3).single; // 2048x512
+    await tester.pumpWidget(MaterialApp(home: ClipPage(clip: clip)));
+    final idx = ClipIndex.forClip(clip);
+    await tester.runAsync(() async {
+      while (idx.frameCount == 0 && idx.error == null) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+    });
+    await tester.pump();
+    final picture = find.byType(RawImage);
+    // Decoding runs outside the test's clock: wait for it in real time.
+    Future<void> until(bool Function() done) async {
+      for (var i = 0; i < 200 && !done(); i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+        await tester.pump();
+      }
+      expect(done(), isTrue);
+    }
+
+    ui.Image? image() => picture.evaluate().isEmpty ? null : tester.widget<RawImage>(picture).image;
+    void expectShape() {
+      final box = tester.getSize(picture);
+      expect(box.width / box.height, closeTo(2048 / (512 - 8), 0.005));
+    }
+
+    // The preview has every row; the box shows it without 6 + 2 of 512.
+    await until(() => image() != null);
+    expect((image()!.width, image()!.height), (256, 64));
+    expectShape();
+    expect(find.textContaining('LL2 preview'), findsOneWidget);
+    // At rest the full-resolution picture replaces it, made without them.
+    await tester.pump(const Duration(milliseconds: 300));
+    await until(() => image()!.height != 64);
+    expect((image()!.width, image()!.height), (2048, 504));
+    expectShape();
+    expect(find.textContaining('full resolution'), findsOneWidget);
   }, skip: !Directory(sample3).existsSync());
 
   testWidgets('offload dialog closes itself only when asked to (a video export follows)', (tester) async {

@@ -13,6 +13,7 @@ import '../wave/kwi.dart';
 import '../wave/kwv_index.dart';
 import '../wave/ll2.dart';
 import '../wave/ranges.dart';
+import '../wave/video_export.dart' show videoCrop;
 import 'export_flow.dart';
 import 'frame_image.dart';
 import 'timeline.dart';
@@ -67,6 +68,8 @@ class _ClipPageState extends State<ClipPage> with SingleTickerProviderStateMixin
   int _fullFrame = -1;
   bool _fullBusy = false;
   late BlackMap? _blackFull = widget.clip.blackMap(widget.clip.width, widget.clip.height);
+  // The edge rows are not shown, as video exports leave them out.
+  late final ({int top, int bottom}) _crop = videoCrop(widget.clip.height, full: true);
   String? _error;
   final FocusNode _focus = FocusNode();
 
@@ -175,7 +178,7 @@ class _ClipPageState extends State<ClipPage> with SingleTickerProviderStateMixin
           matrix: widget.clip.colorMatrix, black: _blackFull);
       _blackFull ??= im.black;
       if (!mounted || g != _frame || _dir != 0) return; // the playhead moved on
-      final img = await toUiImage(im);
+      final img = await toUiImage(im, top: _crop.top, bottom: _crop.bottom);
       if (!mounted || g != _frame) {
         img.dispose();
         return;
@@ -442,13 +445,12 @@ class _ClipPageState extends State<ClipPage> with SingleTickerProviderStateMixin
                 child: Center(
                   child: _image == null
                       ? Text(_error ?? (n == 0 ? 'Indexing…' : 'Decoding…'))
-                      : AspectRatio(
-                          aspectRatio: c.width / c.height,
-                          child: RawImage(
-                              image: _full != null && _fullFrame == _frame ? _full : _image,
-                              fit: BoxFit.fill,
-                              filterQuality: FilterQuality.medium),
-                        ),
+                      : FrameView(
+                          image: _full != null && _fullFrame == _frame ? _full : _image,
+                          width: c.width,
+                          height: c.height,
+                          top: _crop.top,
+                          bottom: _crop.bottom),
                 ),
               ),
             ),

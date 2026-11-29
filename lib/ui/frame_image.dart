@@ -1,14 +1,50 @@
-// 2026-11-27
+// 2026-11-28
 import 'dart:async';
+import 'dart:typed_data';
 import 'dart:ui' as ui;
+
+import 'package:flutter/widgets.dart';
 
 import '../wave/ll2.dart';
 
-/// Converts decoded RGBA pixels to a GPU image.
-Future<ui.Image> toUiImage(Ll2Image im) {
+/// Converts decoded RGBA pixels to a GPU image, without the first [top] and
+/// the last [bottom] rows.
+Future<ui.Image> toUiImage(Ll2Image im, {int top = 0, int bottom = 0}) {
   final c = Completer<ui.Image>();
-  ui.decodeImageFromPixels(im.rgba, im.width, im.height, ui.PixelFormat.rgba8888, c.complete);
+  final row = im.width * 4;
+  // A view, not a copy: the pixels are copied once anyway on their way in.
+  final px = top == 0 && bottom == 0
+      ? im.rgba
+      : Uint8List.sublistView(im.rgba, top * row, (im.height - bottom) * row);
+  ui.decodeImageFromPixels(px, im.width, im.height - top - bottom, ui.PixelFormat.rgba8888, c.complete);
   return c.future;
+}
+
+/// A frame of a [width] x [height] clip shown without its edge rows ([top]
+/// rows at the top, [bottom] at the bottom), as large as the space allows.
+/// [image] is either the whole picture at any size, of which only the part in
+/// between is shown, or a picture that already lacks those rows.
+class FrameView extends StatelessWidget {
+  const FrameView(
+      {super.key, required this.image, required this.width, required this.height, this.top = 0, this.bottom = 0});
+  final ui.Image? image;
+  final int width, height, top, bottom;
+
+  @override
+  Widget build(BuildContext context) {
+    final cut = top + bottom;
+    return AspectRatio(
+      aspectRatio: width / (height - cut),
+      // The box has the shape of the picture without its edge rows. A picture
+      // that has them is taller than the box: fitWidth lets it overflow, and
+      // the alignment splits what is left out between top and bottom.
+      child: RawImage(
+          image: image,
+          fit: BoxFit.fitWidth,
+          alignment: Alignment(0, cut == 0 ? 0 : 2 * top / cut - 1),
+          filterQuality: FilterQuality.medium),
+    );
+  }
 }
 
 /// Limits how many thumbnails decode at once so browsing a big card stays smooth.

@@ -236,8 +236,8 @@ c0000 4096x3072 150 fps, c0001 4096x704 150, c0002 2048x960 360, c0003 and c0004
 Video frames are now the picture Wave Player exports: rows 6 .. h-3 of the full-resolution
 decode (`kCropTop` 6, `kCropBottom` 2, `videoCrop` / `videoSize` in `video_export.dart`), so a
 2048x576 clip gives 2048x568 as it does there. Half-res video loses one row at the top and
-one at the bottom. The clip page still shows every decoded row. The confirm dialog shows the
-cut size and says so.
+one at the bottom. The confirm dialog shows the cut size and says so. The clip page hides the
+same rows from 0.1.8 on (next section).
 
 Why those rows (measured 2026-11-28, mosaic rows of the same Bayer parity correlated):
 - **The last two rows of a decoded frame are the first two rows of the next frame.** On a
@@ -258,3 +258,29 @@ Why those rows (measured 2026-11-28, mosaic rows of the same Bayer parity correl
   bottom and half the next frame's top, and the first has the clamped edge: one row each.
 - Not done: moving the two rows to where they belong (top of the next frame). Nobody needs
   them while Wave Player's area is the target.
+
+Cost of the cut in exports (same 2048x576 clip, full resolution, 1200 frames, three runs
+each, alternating): 117.5 frames/s before, 114.8 with it, about 2.5 % (one copy of the
+frame). Do not replace that copy with a `Uint8List.sublistView`: frames then reach ffmpeg at
+47 frames/s (measured; views take a slow path on the way to the pipe).
+
+## Edge rows hidden on the clip page (0.1.8+25)
+The clip page shows the picture area of the video export: sensor rows 6 .. h-3.
+- `FrameView` (`ui/frame_image.dart`) replaces the `AspectRatio` + `RawImage` of the page. Its
+  box has the shape of the cut picture, w : (h - 8). The image is drawn with
+  `BoxFit.fitWidth`, so one that still has the edge rows overflows the box, and an alignment
+  of 2 * top / (top + bottom) - 1 (0.5 for 6 and 2) splits what is left out between top and
+  bottom. Nothing is decoded or copied differently for the preview.
+- The LL2 preview keeps all its rows (an eighth of the height: the 6 + 2 rows are parts of
+  its first and last row) and is cut by the box alone, at drawing time.
+- The full-resolution picture of the paused frame is made without the rows
+  (`toUiImage(im, top:, bottom:)`), so no trace of the next frame's rows can blend into the
+  last line shown when the picture is scaled down. Here a `Uint8List.sublistView` is right:
+  `decodeImageFromPixels` copies the pixels once either way (2048x576: 0.14 ms with the view,
+  0.16 ms whole, 1.0 ms with a copy first).
+- Both pictures cover the same sensor rows, so nothing moves when the full-resolution one
+  replaces the preview.
+- Measured offscreen (software drawing in `flutter test`, not the GPU of the real window):
+  drawing a frame costs the same before and after (preview 256x72 into 1400 px: 3.33 ms and
+  3.28 ms; full 2048x576: 6.1 ms and 6.0 ms).
+- Thumbnails on the folder page are unchanged (every row of the LL2 picture).
