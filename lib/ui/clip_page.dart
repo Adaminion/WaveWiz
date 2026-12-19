@@ -1,4 +1,4 @@
-// 2026-11-28
+// 2026-12-18
 import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
@@ -15,6 +15,7 @@ import '../wave/ll2.dart';
 import '../wave/ranges.dart';
 import '../wave/video_export.dart' show videoCrop;
 import 'export_flow.dart';
+import 'filmstrip.dart';
 import 'frame_image.dart';
 import 'timeline.dart';
 
@@ -207,6 +208,38 @@ class _ClipPageState extends State<ClipPage> with SingleTickerProviderStateMixin
     // No In point yet: start from the first frame. Out before In: swap them.
     final i = _marks.pendingIn ?? 0;
     _marks.addRange(FrameRange(math.min(i, _frame), math.max(i, _frame)));
+  }
+
+  // --- filmstrip -----------------------------------------------------------
+
+  /// Chunk the playhead is in, or -1 before anything is indexed.
+  int get _chunk {
+    var rest = _frame;
+    for (var i = 0; i < _index.chunksDone; i++) {
+      rest -= _index.chunks[i]!.frames;
+      if (rest < 0) return i;
+    }
+    return -1;
+  }
+
+  /// A filmstrip picture was clicked: go there if indexing has got that far,
+  /// else look at that chunk on its own.
+  void _pickChunk(int i) {
+    _stop();
+    if (i < _index.chunksDone) {
+      var start = 0;
+      for (var k = 0; k < i; k++) {
+        start += _index.chunks[k]!.frames;
+      }
+      final inside = math.min(kStripRecord * _index.subFrames, _index.chunks[i]!.frames - 1);
+      _show(start + math.max(inside, 0));
+      _focus.requestFocus();
+    } else {
+      showDialog<void>(context: context, builder: (_) => ChunkPeek(clip: widget.clip, chunk: i))
+          .then((_) {
+        if (mounted) _focus.requestFocus();
+      });
+    }
   }
 
   // --- playback ------------------------------------------------------------
@@ -459,6 +492,10 @@ class _ClipPageState extends State<ClipPage> with SingleTickerProviderStateMixin
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  if (c.chunkPaths.length > 1) ...[
+                    Filmstrip(clip: c, current: _chunk, onPick: _pickChunk),
+                    const SizedBox(height: 4),
+                  ],
                   Timeline(
                     frameCount: n,
                     frame: _frame,

@@ -1,4 +1,4 @@
-// 2026-11-28
+// 2026-12-18
 import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
@@ -10,6 +10,7 @@ import 'package:wavewiz/ui/browser_page.dart';
 import 'package:wavewiz/ui/clip_page.dart';
 import 'package:wavewiz/ui/export_dialog.dart';
 import 'package:wavewiz/ui/export_flow.dart';
+import 'package:wavewiz/ui/filmstrip.dart';
 import 'package:wavewiz/ui/folder_picker.dart';
 import 'package:wavewiz/wave/kwi.dart';
 import 'package:wavewiz/wave/kwv_index.dart';
@@ -166,6 +167,36 @@ void main() {
     expect(find.widgetWithText(AppBar, 'c0002'), findsOneWidget);
     expect(btn('t-prev-clip').onPressed, isNull);
     expect(btn('t-next-clip').onPressed, isNull);
+  });
+
+  testWidgets('filmstrip has a picture per chunk; an unread one opens on its own', (tester) async {
+    final base = _clip('c0001');
+    final clip = ClipInfo(
+      name: base.name,
+      dir: base.dir,
+      width: base.width,
+      height: base.height,
+      fps: base.fps,
+      shutterAngle: base.shutterAngle,
+      colorTemp: base.colorTemp,
+      colorMatrix: base.colorMatrix,
+      chunkPaths: [for (var i = 0; i < 3; i++) '/nowhere/strip/f00000$i.kwv'],
+      totalBytes: base.totalBytes,
+      chunkLimit: base.chunkLimit,
+      kwiPath: base.kwiPath,
+      id: 'ui-test-strip',
+    );
+    await tester.pumpWidget(MaterialApp(home: ClipPage(clip: clip)));
+    for (var i = 0; i < 3; i++) {
+      expect(find.byKey(ValueKey('strip-$i')), findsOneWidget);
+    }
+    await tester.tap(find.byKey(const ValueKey('strip-2')));
+    await tester.pump();
+    expect(find.byType(ChunkPeek), findsOneWidget);
+    expect(find.text('c0001: part 3 of 3'), findsOneWidget);
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
+    expect(find.byType(ChunkPeek), findsNothing);
   });
 
   final have = Directory(sample).existsSync();

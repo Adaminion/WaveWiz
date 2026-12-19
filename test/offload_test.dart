@@ -1,4 +1,4 @@
-// 2026-11-23
+// 2026-12-18
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -69,7 +69,7 @@ void main() {
     } finally {
       dest.deleteSync(recursive: true);
     }
-  });
+  }, skip: !Directory(sample).existsSync());
 
   test('output names carry prefix, date, time, fps, clip and number', () {
     final when = DateTime(2026, 11, 17, 12, 45);
@@ -157,5 +157,5 @@ void main() {
     } finally {
       dest.deleteSync(recursive: true);
     }
-  });
+  }, skip: !Directory(sample).existsSync());
 }
