@@ -121,6 +121,26 @@ void main() {
     expect(find.text('Export'), findsOneWidget);
   });
 
+  testWidgets('export asks what to export before anything is indexed', (tester) async {
+    const channel = MethodChannel('wavewiz/folders');
+    tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async => '/Users/someone/Movies/out');
+    addTearDown(() => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, null));
+    final clip = _clip('c0077');
+    ClipMarks.of(clip).addRange(const FrameRange(100, 199));
+    late BuildContext ctx;
+    await tester.pumpWidget(MaterialApp(home: Builder(builder: (c) {
+      ctx = c;
+      return const SizedBox();
+    })));
+    runExportFlow(ctx, [clip]);
+    await tester.pumpAndSettle();
+    expect(find.byType(ExportConfirmDialog), findsOneWidget);
+    expect(find.text('Export 1 range?'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+  }, skip: !Platform.isMacOS);
+
   testWidgets('clip card shows the size and all details at any width', (tester) async {
     for (final w in [180.0, 224.0, 300.0]) {
       await tester.pumpWidget(MaterialApp(

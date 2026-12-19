@@ -440,7 +440,6 @@ class _ClipPageState extends State<ClipPage> with SingleTickerProviderStateMixin
         ? ''
         : '  (camera #$camN${subs > 1 ? '·${_index.frame(_frame)!.sub + 1}' : ''})';
     final pending = _marks.pendingCount;
-    final exportable = pending > 0 && _index.complete;
     return Scaffold(
       appBar: AppBar(
         title: Text(c.name),
@@ -452,11 +451,9 @@ class _ClipPageState extends State<ClipPage> with SingleTickerProviderStateMixin
                   ? (_marks.exportedCount > 0
                       ? 'All marked ranges are exported (click a range\'s tick to export it again)'
                       : 'Mark ranges with I and O first')
-                  : _index.complete
-                      ? 'Export marked ranges to a folder'
-                      : 'Wait for indexing to finish',
+                  : 'Export marked ranges to a folder',
               child: FilledButton.icon(
-                onPressed: exportable ? _export : null,
+                onPressed: pending > 0 ? _export : null,
                 icon: const Icon(Icons.save_alt),
                 label: Text(pending == 0
                     ? 'Export'

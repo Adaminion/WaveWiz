@@ -1,4 +1,4 @@
-// 2026-11-28
+// 2026-12-18
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -17,10 +17,15 @@ import 'video_dialog.dart';
 /// second of video at 24 fps). Pressing I and O on the same frame gives 1.
 const int kShortRangeFrames = 24;
 
+/// True once [index] reaches past frame [end] and the record after it, which
+/// is all an export of ranges up to [end] reads.
+bool indexCovers(ClipIndex index, int end) =>
+    index.complete || index.frameCount > end + index.subFrames;
+
 /// Exports every marked range of [clips] that has not been exported yet (clips
-/// without such ranges are skipped): pick destination → wait for frame
-/// indexing → confirm names → copy. Ranges are flagged as exported afterwards.
-/// (Click the tick on a range's chip to export it again.)
+/// without such ranges are skipped): pick destination → say what to export →
+/// wait for indexing to reach the ranges → copy. Ranges are flagged as
+/// exported afterwards. (Click the tick on a range's chip to export it again.)
 Future<void> runExportFlow(BuildContext context, List<ClipInfo> clips) async {
   final marked = [
     for (final c in clips)
@@ -36,39 +41,46 @@ Future<void> runExportFlow(BuildContext context, List<ClipInfo> clips) async {
   AppStore.lastExportFolder = dest;
 
   final indexes = {for (final c in marked) c.id: ClipIndex.forClip(c)};
-  if (indexes.values.any((i) => !i.complete)) {
-    final ok = await showDialog<bool>(
-      context: context,
-      barrierDismissible: false,
-      builder: (_) => _IndexWait(clips: marked, indexes: indexes),
-    );
-    if (ok != true || !context.mounted) return;
-  }
+  final wanted = {
+    for (final c in marked) c.id: mergeRanges(ClipMarks.of(c).ranges.where((r) => !r.exported))
+  };
 
-  // Record runs per clip and range. Camera files are copied in whole records
-  // (a record holds one frame or, at reduced heights, several), plus the
-  // record after the range: the end of the last frame's data sits in it.
-  final pending = <ExportPending>[];
-  for (final c in marked) {
+  /// The ranges of [c] as the index has them. Camera files are copied in whole
+  /// records (a record holds one frame or, at reduced heights, several), plus
+  /// the record after the range: the end of the last frame's data sits in it.
+  /// Without record runs while the index does not reach the ranges yet.
+  ExportPending pendingOf(ClipInfo c) {
     final idx = indexes[c.id]!;
+    final all = wanted[c.id]!;
+    if (!indexCovers(idx, all.last.end)) return (clip: c, frames: all, ranges: const []);
     final last = idx.frameCount - 1;
     final merged = [
-      for (final r in mergeRanges(ClipMarks.of(c).ranges.where((r) => !r.exported)))
+      for (final r in all)
         if (r.start <= last) FrameRange(r.start, math.min(r.end, last))
     ];
-    pending.add((
-      clip: c,
-      frames: merged,
-      ranges: [for (final r in merged) idx.runs(r.start, r.end, spill: true)],
-    ));
+    return (clip: c, frames: merged, ranges: [for (final r in merged) idx.runs(r.start, r.end, spill: true)]);
   }
 
+  // Ask first: everything about what to export is known from the marks.
   final choice = await showDialog<ExportChoice>(
     context: context,
-    builder: (_) => ExportConfirmDialog(pending: pending, dest: dest),
+    builder: (_) => ExportConfirmDialog(pending: [for (final c in marked) pendingOf(c)], dest: dest),
   );
   if (choice == null || !context.mounted) return;
   AppStore.prefix = choice.prefix;
+
+  if (marked.any((c) => !indexCovers(indexes[c.id]!, wanted[c.id]!.last.end))) {
+    final ok = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => _IndexWait(
+          clips: marked,
+          indexes: indexes,
+          ends: {for (final c in marked) c.id: wanted[c.id]!.last.end}),
+    );
+    if (ok != true || !context.mounted) return;
+  }
+  final pending = [for (final c in marked) pendingOf(c)];
 
   // Clips that are themselves exports give short names (no repeated
   // prefix-date-time-fps), see exportClipNames.
@@ -166,9 +178,10 @@ typedef ExportPending = ({ClipInfo clip, List<FrameRange> frames, List<List<RunD
 typedef ExportChoice = ({String prefix, DateTime when, bool camera, bool video, int fps, bool full});
 
 class _IndexWait extends StatefulWidget {
-  const _IndexWait({required this.clips, required this.indexes});
+  const _IndexWait({required this.clips, required this.indexes, required this.ends});
   final List<ClipInfo> clips;
   final Map<String, ClipIndex> indexes;
+  final Map<String, int> ends; // last frame wanted of each clip
   @override
   State<_IndexWait> createState() => _IndexWaitState();
 }
@@ -185,7 +198,11 @@ class _IndexWaitState extends State<_IndexWait> {
 
   void _changed() {
     if (!mounted) return;
-    if (widget.indexes.values.every((i) => i.complete)) {
+    if (widget.clips.every((c) => indexCovers(widget.indexes[c.id]!, widget.ends[c.id]!))) {
+      // Several chunks can arrive before the route is gone: pop only once.
+      for (final i in widget.indexes.values) {
+        i.removeListener(_changed);
+      }
       Navigator.of(context).pop(true);
     } else {
       setState(() {});
@@ -204,13 +221,14 @@ class _IndexWaitState extends State<_IndexWait> {
   Widget build(BuildContext context) {
     final err = widget.indexes.values.map((i) => i.error).whereType<Object>().firstOrNull;
     return AlertDialog(
-      title: const Text('Indexing frames…'),
+      title: const Text('Reading up to your ranges…'),
       content: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           for (final c in widget.clips)
-            Text('${c.name}: ${widget.indexes[c.id]!.chunksDone}/${c.chunkPaths.length} chunks'),
+            Text('${c.name}: frame ${math.min(widget.indexes[c.id]!.frameCount, widget.ends[c.id]! + 1)} '
+                'of ${widget.ends[c.id]! + 1}'),
           if (err != null) Text('$err', style: const TextStyle(color: Colors.redAccent)),
         ],
       ),
@@ -250,6 +268,7 @@ class _ExportConfirmDialogState extends State<ExportConfirmDialog> {
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     var bytes = 0, frames = 0, vframes = 0, folders = 0;
+    var unread = false; // sizes are known only where the index has got to
     final lines = <String>[];
     final short = <String>[];
     for (final p in widget.pending) {
@@ -267,12 +286,17 @@ class _ExportConfirmDialogState extends State<ExportConfirmDialog> {
               : '${p.clip.name}: frames ${r.start + 1} → ${r.end + 1} (${r.length} frames)');
         }
       }
-      final n = p.ranges.length;
+      final n = p.frames.length;
       folders += n;
+      final read = p.ranges.length == n;
+      if (!read) unread = true;
       final head = '${p.clip.name} · ${p.clip.fps.round()} fps · $n range${n == 1 ? '' : 's'}';
       final vf = p.frames.fold(0, (a, r) => a + r.length);
       final parts = <String>[head];
-      if (_camera) {
+      if (_camera && !read) {
+        frames += vf;
+        parts.add('$vf frames');
+      } else if (_camera) {
         bytes += b;
         frames += f;
         parts.add('$f frames · ${fmtBytes(b)}');
@@ -291,7 +315,7 @@ class _ExportConfirmDialogState extends State<ExportConfirmDialog> {
         fps: first.clip.fps.round(),
         clip: exportClipNames([for (final p in widget.pending) p.clip.name]).first,
         index: 0,
-        count: first.ranges.length);
+        count: first.frames.length);
     return AlertDialog(
       // The whole content scrolls when the window is too small for it.
       scrollable: true,
@@ -384,7 +408,7 @@ class _ExportConfirmDialogState extends State<ExportConfirmDialog> {
             const SizedBox(height: 4),
             Text(
                 [
-                  if (_camera) 'Camera files: $frames frames, ${fmtBytes(bytes)}',
+                  if (_camera) 'Camera files: $frames frames, ${unread ? 'size not known yet' : fmtBytes(bytes)}',
                   if (_video)
                     'Video: $vframes frames, ${(vframes / _fps).toStringAsFixed(1)} s at $_fps fps',
                 ].join('   ·   '),
